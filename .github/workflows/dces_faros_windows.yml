@@ -1,0 +1,61 @@
+name: DCES Faros Windows validation
+
+on:
+  push:
+    branches:
+      - dces/multi-device-acquisition
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dces-faros-windows
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout app
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned DCES SDK
+        uses: actions/checkout@v6
+        with:
+          repository: open-wearable/open_earable_flutter
+          ref: f729b95b2367ac25fd5403286926ee4067e16290
+          path: _dces_sdk
+          persist-credentials: false
+
+      - name: Prepare Flutter
+        uses: ./.github/actions/flutter-prepare
+        with:
+          app-dir: open_wearable
+
+      - name: Test SDK Faros
+        working-directory: _dces_sdk
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter test test/faros_protocol_test.dart test/faros_session_test.dart test/faros_recorder_test.dart
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test app Faros and Recorder
+        working-directory: open_wearable
+        run: flutter test test/widgets/devices/faros_connect_card_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart
+
+      - name: Build Windows application
+        working-directory: open_wearable
+        run: flutter build windows --release
+
+      - name: Upload Windows runner
+        uses: actions/upload-artifact@v6
+        with:
+          name: openwearables-dces-faros-windows
+          path: open_wearable/build/windows/x64/runner/Release
+          if-no-files-found: error

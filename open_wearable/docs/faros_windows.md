@@ -1,7 +1,7 @@
 # DCES — Faros 360 on Windows
 
 Scope: fixed verified mode-7 configuration wba14101110, one ECG channel,
-250 Hz, 1 µV/count. The SDK is pinned to commit c7db59079c78ef9426747920a3256c4b7e775f25. No Python subprocess,
+250 Hz, 1 µV/count. The SDK is pinned to commit f729b95b2367ac25fd5403286926ee4067e16290. No Python subprocess,
 proprietary SDK, device settings writes, or clock synchronization.
 
 ## Build and run

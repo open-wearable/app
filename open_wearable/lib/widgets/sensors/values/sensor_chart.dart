@@ -59,6 +59,7 @@ class _SensorChartState extends State<SensorChart> {
   late Map<String, bool> _axisEnabled;
   late Map<String, _AxisFilterConfig> _axisFilters;
   late Map<String, _AxisDisplayFilterCache> _axisDisplayFilters;
+  int? _farosFilterSegment;
   late String _sensorIdentity;
 
   @override
@@ -802,6 +803,13 @@ class _SensorChartState extends State<SensorChart> {
     };
     if (buffer.isEmpty) return data;
 
+    final firstValue = buffer.first;
+    if (firstValue is FarosEcgValue &&
+        _farosFilterSegment != firstValue.continuitySegment) {
+      _axisDisplayFilters.clear();
+      _farosFilterSegment = firstValue.continuitySegment;
+    }
+
     final timestampScale = pow(10, -sensor.timestampExponent).toDouble();
     final filteredVisibleAxes = visibleAxes.where((axisName) {
       final filter = _effectiveAxisFilter(axisName, frequencyBounds);
@@ -936,6 +944,7 @@ class _SensorChartState extends State<SensorChart> {
       for (final axis in sensor.axisNames) axis: const _AxisFilterConfig.raw(),
     };
     _axisDisplayFilters = <String, _AxisDisplayFilterCache>{};
+    _farosFilterSegment = null;
   }
 
   void _syncAxisState(Sensor sensor) {

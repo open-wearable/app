@@ -140,9 +140,10 @@ class SensorRecorderProvider with ChangeNotifier {
       for (final wearable in List<Wearable>.of(_recorders.keys)) {
         await _startRecorderForWearable(wearable, dirname);
       }
-      _isRecording = true;
+      if (!_isRecording) return;
       _notifyListenersIfActive();
     } catch (e, st) {
+      _isRecording = false;
       logger.e('Failed to start recording: $e\n$st');
       try {
         await _stopAllRecorderStreams();
@@ -157,6 +158,7 @@ class SensorRecorderProvider with ChangeNotifier {
       rethrow;
     }
 
+    if (!_isRecording) return;
     await _supportedAudioInput?.startRecording(dirname);
 
     _notifyListenersIfActive();
@@ -170,10 +172,12 @@ class SensorRecorderProvider with ChangeNotifier {
     try {
       await _stopAllRecorderStreams();
     } finally {
-      await _audioInput?.stopRecording(turnOffMic: turnOffMic);
+      try {
+        await _audioInput?.stopRecording(turnOffMic: turnOffMic);
+      } finally {
+        _notifyListenersIfActive();
+      }
     }
-
-    _notifyListenersIfActive();
   }
 
   /// Notifies listeners only while this provider is still mounted.
@@ -302,7 +306,9 @@ class SensorRecorderProvider with ChangeNotifier {
         logger.e('Recorder close failed: $error\n$stack');
       });
       _pendingRecorderStops.add(stopped);
-      unawaited(stopped.whenComplete(() => _pendingRecorderStops.remove(stopped)));
+      unawaited(stopped.whenComplete(() {
+        _pendingRecorderStops.remove(stopped);
+      }));
     }
   }
 

@@ -70,6 +70,13 @@ class WearableConnector {
     return wearable;
   }
 
+  /// Manual SPP selection uses the same connection events as BLE devices.
+  Future<Wearable> connectFaros(String port) async {
+    final wearable = await _wm.connectFaros(port);
+    _handleConnection(wearable);
+    return wearable;
+  }
+
   Future<List<Wearable>> connectToSystemDevices({
     List<String> ignoredDeviceIds = const [],
   }) async {

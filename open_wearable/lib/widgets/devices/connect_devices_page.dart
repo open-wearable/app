@@ -14,6 +14,7 @@ import 'package:open_wearable/models/wearable_display_group.dart';
 import 'package:open_wearable/view_models/sensor_recorder_provider.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
 import 'package:open_wearable/widgets/devices/devices_page.dart';
+import 'package:open_wearable/widgets/devices/faros_connect_card.dart';
 import 'package:open_wearable/widgets/recording_activity_indicator.dart';
 import 'package:provider/provider.dart';
 
@@ -220,6 +221,9 @@ class _ConnectDevicesPageState extends State<ConnectDevicesPage> {
                   ),
                 ),
               ),
+            if (FarosWearable.isSupported &&
+                !const bool.fromEnvironment('APP_STORE_PREVIEW'))
+              const FarosConnectCard(),
             _buildScanStatusCard(
               context,
               connectedCount: connectedWearables.length,

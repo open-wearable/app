@@ -31,6 +31,7 @@ import 'audio_input_controller.dart';
 /// - Recorder access used by recorder UI pages.
 class SensorRecorderProvider with ChangeNotifier {
   final Map<Wearable, Map<Sensor, Recorder>> _recorders = {};
+  final Set<Future<void>> _pendingRecorderStops = {};
   final Map<String, String> _recordingFilepathsBySensorIdentity = {};
   Future<void> _pendingSynchronization = Future<void>.value();
   bool _disposed = false;
@@ -136,14 +137,18 @@ class SensorRecorderProvider with ChangeNotifier {
     _recordingStart = DateTime.now();
 
     try {
-      for (Wearable wearable in _recorders.keys) {
+      for (final wearable in List<Wearable>.of(_recorders.keys)) {
         await _startRecorderForWearable(wearable, dirname);
       }
       _isRecording = true;
       _notifyListenersIfActive();
     } catch (e, st) {
       logger.e('Failed to start recording: $e\n$st');
-      _stopAllRecorderStreams();
+      try {
+        await _stopAllRecorderStreams();
+      } catch (stopError) {
+        logger.e('Recorder cleanup failed: $stopError');
+      }
       _recordingFilepathsBySensorIdentity.clear();
       _currentDirectory = null;
       _recordingStart = null;
@@ -162,8 +167,11 @@ class SensorRecorderProvider with ChangeNotifier {
     _isRecording = false;
     _recordingStart = null;
     _recordingFilepathsBySensorIdentity.clear();
-    _stopAllRecorderStreams();
-    await _audioInput?.stopRecording(turnOffMic: turnOffMic);
+    try {
+      await _stopAllRecorderStreams();
+    } finally {
+      await _audioInput?.stopRecording(turnOffMic: turnOffMic);
+    }
 
     _notifyListenersIfActive();
   }
@@ -204,7 +212,13 @@ class SensorRecorderProvider with ChangeNotifier {
       for (Sensor sensor
           in wearable.requireCapability<SensorManager>().sensors) {
         if (!_recorders[wearable]!.containsKey(sensor)) {
-          _recorders[wearable]![sensor] = Recorder(columns: sensor.axisNames);
+          _recorders[wearable]![sensor] = sensor is FarosEcgSensor
+              ? Recorder(
+                  columns: sensor.axisNames,
+                  extraColumns: FarosEcgSensor.recordingColumns,
+                  extraValues: FarosEcgSensor.recordingMetadata,
+                )
+              : Recorder(columns: sensor.axisNames);
         }
       }
     }
@@ -283,7 +297,12 @@ class SensorRecorderProvider with ChangeNotifier {
     final recorderMap = _recorders[wearable];
     if (recorderMap == null) return;
     for (final recorder in recorderMap.values) {
-      recorder.stop();
+      final stopped = recorder.stop().then<void>((_) {},
+          onError: (Object error, StackTrace stack) {
+        logger.e('Recorder close failed: $error\n$stack');
+      });
+      _pendingRecorderStops.add(stopped);
+      unawaited(stopped.whenComplete(() => _pendingRecorderStops.remove(stopped)));
     }
   }
 
@@ -292,9 +311,12 @@ class SensorRecorderProvider with ChangeNotifier {
     String dirname, {
     bool resumed = false,
   }) async {
-    for (Sensor sensor in _recorders[wearable]!.keys) {
-      Recorder? recorder = _recorders[wearable]?[sensor];
-      if (recorder == null) continue;
+    final recorders = _recorders[wearable];
+    if (recorders == null) return;
+    for (final entry in recorders.entries) {
+      if (!_isRecording || !identical(_recorders[wearable], recorders)) return;
+      final sensor = entry.key;
+      final recorder = entry.value;
 
       final sensorIdentity = _sensorRecordingIdentity(
         wearable: wearable,
@@ -309,6 +331,7 @@ class SensorRecorderProvider with ChangeNotifier {
             sensor: sensor,
             dirname: dirname,
           );
+      if (!_isRecording || !identical(_recorders[wearable], recorders)) return;
       _recordingFilepathsBySensorIdentity[sensorIdentity] = filepath;
 
       File file = await recorder.start(
@@ -320,6 +343,10 @@ class SensorRecorderProvider with ChangeNotifier {
         append: append,
       );
 
+      if (!_isRecording || !identical(_recorders[wearable], recorders)) {
+        await recorder.stop();
+        return;
+      }
       logger.i(
         '${resumed ? 'Resumed' : 'Started'} recording for '
         '${wearable.name} - ${sensor.sensorName} to ${file.path}',
@@ -338,7 +365,11 @@ class SensorRecorderProvider with ChangeNotifier {
   }) {
     final axisNames = sensor.axisNames.join(',');
     final axisUnits = sensor.axisUnits.join(',');
-    return '${wearable.deviceId}|${sensor.runtimeType}|${sensor.sensorName}|$axisNames|$axisUnits';
+    // A Faros reconnect has a new relative time origin. Use a new CSV file.
+    final session = wearable is FarosWearable
+        ? '|session:${wearable.sessionStartUnixUs}'
+        : '';
+    return '${wearable.deviceId}|${sensor.runtimeType}|${sensor.sensorName}|$axisNames|$axisUnits$session';
   }
 
   /// Resolves a new file path for a sensor without overwriting prior exports.
@@ -392,19 +423,21 @@ class SensorRecorderProvider with ChangeNotifier {
     };
   }
 
-  void _stopAllRecorderStreams() {
+  Future<void> _stopAllRecorderStreams() async {
+    final pending = <Future<void>>[..._pendingRecorderStops];
     for (Wearable wearable in _recorders.keys) {
       for (Sensor sensor in _recorders[wearable]!.keys) {
         final recorder = _recorders[wearable]?[sensor];
         if (recorder == null) {
           continue;
         }
-        recorder.stop();
+        pending.add(recorder.stop());
         logger.i(
-          'Stopped recording for ${wearable.name} - ${sensor.sensorName}',
+          'Stopping recording for ${wearable.name} - ${sensor.sensorName}',
         );
       }
     }
+    await Future.wait(pending);
   }
 
   @override

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -306,6 +307,24 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     _wearableEventSub = _wearableConnector.events.listen((event) {
       if (event is WearableConnectEvent) {
         _handleWearableConnected(event.wearable);
+      } else if (event is WearableDisconnectedEvent &&
+          event.wearable is FarosWearable) {
+        final faros = event.wearable as FarosWearable;
+        final message = [faros.failure, faros.stopWarning]
+            .whereType<String>()
+            .join(' ');
+        if (message.isNotEmpty) {
+          logger.w('Faros disconnected: $message');
+          if (mounted) {
+            AppToast.showContent(
+              context,
+              content: Text('Faros disconnected: $message'),
+              type: AppToastType.error,
+              icon: Icons.error_outline,
+              duration: const Duration(seconds: 8),
+            );
+          }
+        }
       }
     });
 
@@ -600,7 +619,14 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
 
     for (final wearable in connectedWearables) {
-      _wearablesProvider.removeWearable(wearable);
+      if (wearable is FarosWearable) {
+        // The SPP session owns its native handle and must close it first.
+        unawaited(wearable.disconnect().catchError((Object error) {
+          logger.w('Faros disconnect after Bluetooth power off: $error');
+        }));
+      } else {
+        _wearablesProvider.removeWearable(wearable);
+      }
     }
   }
 
@@ -731,6 +757,32 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       _pendingCloseShutdownTimer = null;
       unawaited(_maybeTurnOffAllSensorsOnAppClose());
     });
+  }
+
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    if (!kIsWeb && Platform.isWindows) {
+      final farosDevices =
+          _wearablesProvider.wearables.whereType<FarosWearable>().toList();
+      if (farosDevices.isNotEmpty) {
+        try {
+          if (_sensorRecorderProvider.isRecording) {
+            await _sensorRecorderProvider.stopRecording(false);
+          }
+        } catch (error, stack) {
+          logger.e('Recording flush on exit failed: $error\n$stack');
+        } finally {
+          for (final device in farosDevices) {
+            try {
+              await device.disconnect();
+            } catch (error) {
+              logger.w('Faros disconnect on exit failed: $error');
+            }
+          }
+        }
+      }
+    }
+    return AppExitResponse.exit;
   }
 
   @override

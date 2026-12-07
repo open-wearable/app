@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:open_earable_flutter/open_earable_flutter.dart' hide logger;
 import 'package:open_wearable/models/device_name_formatter.dart';
+import 'package:open_wearable/models/sensor_streams.dart';
 import 'package:open_wearable/models/wearable_display_group.dart';
 import 'package:open_wearable/models/wearable_status_cache.dart';
 import 'package:open_wearable/view_models/sensor_configuration_provider.dart';
@@ -517,6 +518,11 @@ class WearablesProvider with ChangeNotifier {
   }
 
   void removeWearable(Wearable wearable) {
+    if (wearable is FarosWearable) {
+      for (final sensor in wearable.sensors) {
+        SensorStreams.clearForSensor(wearable: wearable, sensor: sensor);
+      }
+    }
     WearableStatusCache.instance.clearDevice(wearable.deviceId);
     _splitStereoPairKeys.removeWhere(
       (key) => WearableDisplayGroup.stereoPairKeyContainsDevice(

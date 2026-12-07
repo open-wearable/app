@@ -35,6 +35,7 @@ class SensorDataProvider with ChangeNotifier {
   final Duration _throttleDuration = const Duration(milliseconds: 15);
   final Duration _staleDataInterval = const Duration(milliseconds: 100);
 
+  int? _lastFarosSegment;
   int? _lastSensorTimestamp;
   DateTime? _lastSensorArrivalTime;
 
@@ -70,6 +71,14 @@ class SensorDataProvider with ChangeNotifier {
       wearable: wearable,
       sensor: sensor,
     ).listen((sensorValue) {
+      // A discontinuity must not be drawn as a continuous ECG line.
+      if (sensorValue is FarosEcgValue) {
+        final segment = sensorValue.continuitySegment;
+        if (_lastFarosSegment != null && _lastFarosSegment != segment) {
+          sensorValues.clear();
+        }
+        _lastFarosSegment = segment;
+      }
       sensorValues.add(sensorValue);
       _lastSensorTimestamp = sensorValue.timestamp;
       _lastSensorArrivalTime = DateTime.now();

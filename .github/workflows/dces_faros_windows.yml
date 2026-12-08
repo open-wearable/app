@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: open-wearable/open_earable_flutter
-          ref: a71af695cac7863ac53534411247e497efbace22
+          ref: 8643638a3ff649abcb7b2a528355b992d8ed405a
           path: _dces_sdk
           persist-credentials: false
 
@@ -66,7 +66,7 @@ jobs:
         run: |
           flutter pub get
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test test/faros_transport_windows_test.dart test/faros_protocol_test.dart test/faros_session_test.dart test/faros_recorder_test.dart test/ble_manager_power_cycle_test.dart
+          flutter test test/ble_heart_rate_factory_test.dart test/faros_transport_windows_test.dart test/faros_protocol_test.dart test/faros_session_test.dart test/faros_recorder_test.dart test/ble_manager_power_cycle_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test app Faros and Recorder

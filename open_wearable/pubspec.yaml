@@ -38,7 +38,7 @@ dependencies:
   open_earable_flutter:
     git:
       url: https://github.com/open-wearable/open_earable_flutter.git
-      ref: 3ab90696bf9d97e590955c4d99889d095c0dd578
+      ref: 5fd7fe6aa63a59ba296fbd94a97375e6eee8df53
   universal_ble: 3.4.2
   permission_handler: ^13.1.1
   flutter_platform_widgets: ^10.0.1

@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: open-wearable/open_earable_flutter
-          ref: 3ab90696bf9d97e590955c4d99889d095c0dd578
+          ref: 5fd7fe6aa63a59ba296fbd94a97375e6eee8df53
           path: _dces_sdk
           persist-credentials: false
 

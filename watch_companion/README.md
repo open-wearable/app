@@ -17,7 +17,7 @@ Existing service 7b1d0001-1234-4567-8900-1a2b3c4d5e6f. Upstream packet layouts w
 
 Individual toggles control transmitted channels, **not individual physical tracker power or sampling rate**. Samsung tracker rates are fixed by the API; no arbitrary Hz selectors. Raw ECG requires a negotiated ATT MTU >=31 and on-demand electrode contact. GPS, EDA, BIA, SpO2 and sweat are outside this first DCES profile. HR/IBI packet carries at most one valid IBI, not a complete beat series.
 
-Timestamp source in upstream is watch callback elapsedRealtime in milliseconds truncated to 32 bits; this is not hardware sample time, UTC or synchronized ECG reference time. Batching may cause duplicate timestamps. Do not use for final DCES temporal accuracy until native timestamps, quality flags, packet-loss accounting and synchronization are separately qualified.
+The research patch uses Samsung DataPoint timestamps (milliseconds, native clock origin not assumed) and Android SensorEvent timestamps (elapsed nanoseconds converted to milliseconds), truncated to the low 32 bits by the upstream wire format. The original unmodified bridge uses callback arrival time. Do not compare these timestamps across clock domains or with the Faros until the native origin, rollover, sample spacing, losses, and synchronization are qualified. ECG lead status is retained across each SDK batch instead of discarding samples where only ECG_MV is supplied.
 
 ## Verification status
 

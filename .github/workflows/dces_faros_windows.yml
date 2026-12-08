@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: open-wearable/open_earable_flutter
-          ref: 55834321a64779491c0e0b62811a4a5bc7c39490
+          ref: a71af695cac7863ac53534411247e497efbace22
           path: _dces_sdk
           persist-credentials: false
 
@@ -46,6 +46,19 @@ jobs:
             open_wearable/windows/flutter/generated_plugin_registrant.h
             open_wearable/windows/flutter/generated_plugins.cmake
           if-no-files-found: error
+
+      - name: Build and test native Faros bridge
+        working-directory: _dces_sdk
+        shell: pwsh
+        run: |
+          cmake -S windows -B build/faros-native -A x64 -DFAROS_NATIVE_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/faros-native --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build/faros-native -C Release --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = (Resolve-Path build/faros-native/Release/open_earable_faros_native.dll).Path
+          "FAROS_NATIVE_TEST_DLL=$dll" >> $env:GITHUB_ENV
 
       - name: Test SDK Faros
         working-directory: _dces_sdk

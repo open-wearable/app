@@ -23,6 +23,7 @@ env:
 
 jobs:
   build-and-deploy:
+    if: github.repository == 'OpenEarable/app'
     name: Build and publish static web app
     runs-on: ubuntu-latest
 

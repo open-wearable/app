@@ -47,6 +47,7 @@ jobs:
           if-no-files-found: error
 
   testflight:
+    if: github.repository == 'OpenEarable/app'
     name: TestFlight ${{ matrix.platform }}
     runs-on: macos-15
     timeout-minutes: 120

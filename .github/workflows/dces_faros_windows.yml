@@ -3,7 +3,7 @@ name: DCES Faros Windows validation
 on:
   push:
     branches:
-      - dces/multi-device-acquisition
+      - main
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: open-wearable/open_earable_flutter
-          ref: f729b95b2367ac25fd5403286926ee4067e16290
+          ref: a1d0ce3c97ef98077c27db72bd2ad1a59a596130
           path: _dces_sdk
           persist-credentials: false
 
@@ -36,18 +36,29 @@ jobs:
         with:
           app-dir: open_wearable
 
+      - name: Upload resolved App dependencies
+        uses: actions/upload-artifact@v6
+        with:
+          name: dces-resolved-dependencies
+          path: |
+            open_wearable/pubspec.lock
+            open_wearable/windows/flutter/generated_plugin_registrant.cc
+            open_wearable/windows/flutter/generated_plugin_registrant.h
+            open_wearable/windows/flutter/generated_plugins.cmake
+          if-no-files-found: error
+
       - name: Test SDK Faros
         working-directory: _dces_sdk
         shell: pwsh
         run: |
           flutter pub get
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test test/faros_protocol_test.dart test/faros_session_test.dart test/faros_recorder_test.dart
+          flutter test test/faros_protocol_test.dart test/faros_session_test.dart test/faros_recorder_test.dart test/ble_manager_power_cycle_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test app Faros and Recorder
         working-directory: open_wearable
-        run: flutter test test/widgets/devices/faros_connect_card_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart
+        run: flutter test test/widgets/devices/faros_connect_card_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart test/models/bluetooth_auto_connector_test.dart
 
       - name: Build Windows application
         working-directory: open_wearable

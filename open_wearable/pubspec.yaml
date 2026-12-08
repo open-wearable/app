@@ -38,9 +38,9 @@ dependencies:
   open_earable_flutter:
     git:
       url: https://github.com/open-wearable/open_earable_flutter.git
-      ref: f729b95b2367ac25fd5403286926ee4067e16290
-  universal_ble: ^2.3.0
-  permission_handler: ^12.0.1
+      ref: a1d0ce3c97ef98077c27db72bd2ad1a59a596130
+  universal_ble: 3.4.2
+  permission_handler: ^13.1.1
   flutter_platform_widgets: ^10.0.1
   provider: ^6.1.5+1
   logger: ^2.7.0
@@ -50,8 +50,8 @@ dependencies:
   flutter_staggered_grid_view: ^0.7.0
   flutter_bloc: ^9.1.1
   fl_chart: ^1.2.0
-  file_picker: ^13.1.0
-  mcumgr_flutter: ^0.9.1
+  file_picker: ^13.5.0
+  mcumgr_flutter: ^0.10.1
   path_provider: ^2.1.5
   share_plus: ^13.3.0
   shared_preferences: ^2.5.5
@@ -78,19 +78,6 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
-
-dependency_overrides:
-  # 2.3.0 backport of Navideck/universal_ble#307; remove after a fixed release.
-  universal_ble:
-    git:
-      url: https://github.com/TobiasRoeddiger/universal_ble.git
-      ref: 72313c03c281f1378d3ffb669a9e5525a7a93ad3
-  file_picker: 13.1.0
-  # 0.9.1 backport of nordicsemi/Flutter-nRF-Connect-Device-Manager#188.
-  mcumgr_flutter:
-    git:
-      url: https://github.com/TobiasRoeddiger/Flutter-nRF-Connect-Device-Manager.git
-      ref: 93f17ded1fc2462a2cbcaa21ece781399253bf4a
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

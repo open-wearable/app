@@ -53,6 +53,15 @@ class _SharedLogOutput extends MultiOutput {
   Future<void> destroy() => _destruction ??= super.destroy();
 }
 
+class _FilteredConsoleOutput extends ConsoleOutput {
+  @override
+  void output(OutputEvent event) {
+    if (event.level.index >= Level.info.index) {
+      super.output(event);
+    }
+  }
+}
+
 /// Central logging service for app/runtime logs and persisted log files.
 ///
 /// Needs:
@@ -92,7 +101,7 @@ class LogFileManager with ChangeNotifier {
 
     if (kDebugMode) {
       level = Level.trace;
-      printer = PrettyPrinter();
+      printer = LogfmtPrinter();
     } else {
       level = Level.debug;
       printer = LogfmtPrinter();
@@ -105,7 +114,8 @@ class LogFileManager with ChangeNotifier {
     // ------------------------
     // 2) Configure outputs
     // ------------------------
-    final List<LogOutput> outputs = [ConsoleOutput()];
+    // final List<LogOutput> outputs = [ConsoleOutput()];
+    final List<LogOutput> outputs = [_FilteredConsoleOutput()];
 
     if (!kIsWeb) {
       // Only use file output on non-web platforms

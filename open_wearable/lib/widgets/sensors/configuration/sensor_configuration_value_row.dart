@@ -218,7 +218,10 @@ class SensorConfigurationValueRow extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  'Adjust data targets and sampling rate.',
+                                  sensorConfiguration.values.any(
+                                    (value) => value is SensorFrequencyConfigurationValue,
+                                  ) ? 'Adjust data targets and sampling rate.'
+                                    : 'Select the operating state.',
                                   style: Theme.of(modalContext)
                                       .textTheme
                                       .bodySmall
@@ -290,7 +293,9 @@ class SensorConfigurationValueRow extends StatelessWidget {
               as SensorFrequencyConfigurationValue?;
       isOn = value?.frequencyHz != null && value!.frequencyHz > 0;
     } else {
-      isOn = true;
+      final selected = notifier.getSelectedConfigurationValue(config);
+      final off = config.offValue;
+      isOn = off == null || (selected != null && selected.key != off.key);
     }
 
     return isOn;

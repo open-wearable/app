@@ -122,14 +122,17 @@ class SensorConfigurationDetailView extends StatelessWidget {
           const SizedBox(height: 12),
         ],
         Text(
-          'Sampling Rate',
+          selectableValues.any((value) => value is SensorFrequencyConfigurationValue)
+              ? 'Sampling Rate' : 'Operating State',
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 3),
         Text(
-          'Set how often this sensor is sampled.',
+          selectableValues.any((value) => value is SensorFrequencyConfigurationValue)
+              ? 'Set how often this sensor is sampled.'
+              : 'Choose the available operating state. Sampling rate is not adjustable here.',
           style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
@@ -137,7 +140,7 @@ class SensorConfigurationDetailView extends StatelessWidget {
         const SizedBox(height: 8),
         selectableValues.isEmpty
             ? Text(
-                'No sampling rates are available for this sensor.',
+                'No configuration values are available for this sensor.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),

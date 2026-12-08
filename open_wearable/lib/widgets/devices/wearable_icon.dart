@@ -23,11 +23,19 @@ class WearableIcon extends StatefulWidget {
     this.fallback,
   });
 
-  /// Returns whether [wearable] can render a custom asset through this widget.
+  /// Galaxy Watch heart-rate bridges may not provide an SDK icon asset.
+  static bool _isGalaxyWatch(Wearable wearable) =>
+      wearable.name.trim().toLowerCase().startsWith('galaxy watch');
+
+  /// Returns whether [wearable] can render an asset or a known-device icon.
   static bool hasIcon(
     Wearable wearable, {
     WearableIconVariant variant = WearableIconVariant.single,
   }) {
+    if (_isGalaxyWatch(wearable)) {
+      return true;
+    }
+
     final variantPath = wearable.getWearableIconPath(variant: variant);
     if (variantPath != null && variantPath.isNotEmpty) {
       return true;
@@ -112,6 +120,11 @@ class _WearableIconState extends State<WearableIcon> {
   Widget _buildIcon(WearableIconVariant variant) {
     final path = _resolveIconPath(variant);
     if (path == null) {
+      if (WearableIcon._isGalaxyWatch(widget.wearable)) {
+        return const FittedBox(
+          child: Icon(Icons.watch, semanticLabel: 'Galaxy Watch'),
+        );
+      }
       return _buildFallback();
     }
 

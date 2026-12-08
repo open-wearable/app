@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:open_earable_flutter/open_earable_flutter.dart';
 
+import 'faros_discovery.dart';
+
 /// Base event type emitted by [WearableConnector].
 abstract class WearableEvent {
   final Wearable wearable;
@@ -65,12 +67,16 @@ class WearableConnector {
     DiscoveredDevice device, {
     Set<ConnectionOption> options = const {},
   }) async {
+    final farosPort = FarosDiscovery.portFromId(device.id);
+    if (farosPort != null) {
+      return connectFaros(farosPort);
+    }
     final wearable = await _wm.connectToDevice(device, options: options);
     _handleConnection(wearable);
     return wearable;
   }
 
-  /// Manual SPP selection uses the same connection events as BLE devices.
+  /// SPP selection uses the same connection events as BLE devices.
   Future<Wearable> connectFaros(String port) async {
     final wearable = await _wm.connectFaros(port);
     _handleConnection(wearable);

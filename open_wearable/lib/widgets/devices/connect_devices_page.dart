@@ -14,7 +14,7 @@ import 'package:open_wearable/models/wearable_display_group.dart';
 import 'package:open_wearable/view_models/sensor_recorder_provider.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
 import 'package:open_wearable/widgets/devices/devices_page.dart';
-import 'package:open_wearable/widgets/devices/faros_connect_card.dart';
+import 'package:open_wearable/models/faros_discovery.dart';
 import 'package:open_wearable/widgets/recording_activity_indicator.dart';
 import 'package:provider/provider.dart';
 
@@ -221,9 +221,6 @@ class _ConnectDevicesPageState extends State<ConnectDevicesPage> {
                   ),
                 ),
               ),
-            if (FarosWearable.isSupported &&
-                !const bool.fromEnvironment('APP_STORE_PREVIEW'))
-              const FarosConnectCard(),
             _buildScanStatusCard(
               context,
               connectedCount: connectedWearables.length,
@@ -273,6 +270,7 @@ class _ConnectDevicesPageState extends State<ConnectDevicesPage> {
             else
               ...availableDevices.map((device) {
                 final isThisDevice = device.id == _thisDeviceEntry?.id;
+                final farosPort = FarosDiscovery.portFromId(device.id);
                 final connect = isThisDevice
                     ? () => _connectToThisDevice(context)
                     : () => _connectToDevice(device, context);
@@ -281,18 +279,38 @@ class _ConnectDevicesPageState extends State<ConnectDevicesPage> {
                   margin: const EdgeInsets.only(bottom: 8),
                   child: PlatformListTile(
                     leading: Icon(
-                      isThisDevice ? Icons.smartphone : Icons.bluetooth,
+                      farosPort != null
+                          ? Icons.monitor_heart_outlined
+                          : isThisDevice
+                              ? Icons.smartphone
+                              : Icons.bluetooth,
                     ),
                     title: PlatformText(
                       _deviceName(device, isThisDevice: isThisDevice),
                     ),
-                    subtitle: PlatformText(device.id),
+                    subtitle: PlatformText(farosPort == null
+                        ? device.id
+                        : 'Bluetooth Classic SPP • $farosPort'),
                     trailing: _buildTrailingWidget(device, onConnect: connect),
                     onTap:
                         _connectingDevices[device.id] == true ? null : connect,
                   ),
                 );
               }),
+            if (FarosDiscovery.isSupported &&
+                !_scanSnapshot.isScanning &&
+                _scanSnapshot.lastScanStartedAt != null &&
+                !_scanSnapshot.discoveredDevices.any(
+                  (device) => FarosDiscovery.portFromId(device.id) != null,
+                ) &&
+                !connectedWearables.any((device) => device is FarosWearable))
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Text(
+                  'Faros not listed? Pair it in Windows Bluetooth settings, '
+                  'ensure an outgoing Bluetooth serial port exists, then scan again.',
+                ),
+              ),
             const SizedBox(height: 10),
             PlatformElevatedButton(
               onPressed: _scanSnapshot.isScanning
@@ -631,7 +649,8 @@ class _ConnectDevicesPageState extends State<ConnectDevicesPage> {
       await connector.connect(device);
       ConnectDevicesScanSession.removeDiscoveredDevice(device.id);
     } catch (e, stackTrace) {
-      if (_isAlreadyConnectedError(e, device)) {
+      if (FarosDiscovery.portFromId(device.id) == null &&
+          _isAlreadyConnectedError(e, device)) {
         logger.i(
           'Device ${device.id} already connected. Attempting stale-connection recovery.',
         );
@@ -652,7 +671,9 @@ class _ConnectDevicesPageState extends State<ConnectDevicesPage> {
         return;
       }
 
-      final message = WearableManager().deviceErrorMessage(e, device.name);
+      final message = FarosDiscovery.portFromId(device.id) != null
+          ? e.toString()
+          : WearableManager().deviceErrorMessage(e, device.name);
       logger.e(
         'Failed to connect to device: ${device.name}, error: $message\n$stackTrace',
       );

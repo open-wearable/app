@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:open_earable_flutter/open_earable_flutter.dart' hide logger;
+import 'faros_discovery.dart';
 import 'logger.dart';
 
 class ConnectDevicesScanSnapshot {
@@ -58,7 +59,9 @@ class ConnectDevicesScanSession {
     final currentSnapshot = snapshot;
     final updatedDevices = clearPrevious
         ? <DiscoveredDevice>[]
-        : currentSnapshot.discoveredDevices;
+        : currentSnapshot.discoveredDevices
+            .where((device) => FarosDiscovery.portFromId(device.id) == null)
+            .toList();
     _emit(
       currentSnapshot.copyWith(
         isScanning: true,
@@ -66,6 +69,24 @@ class ConnectDevicesScanSession {
         discoveredDevices: List<DiscoveredDevice>.unmodifiable(updatedDevices),
       ),
     );
+
+    // Classic SPP enumeration is independent of BLE and never opens a port.
+    // Refresh on each scan so ports removed in Windows do not stay available.
+    try {
+      final faros = await FarosDiscovery.discover();
+      if (scanToken != _scanToken) return;
+      if (faros.isNotEmpty) {
+        _emit(snapshot.copyWith(
+          discoveredDevices: List<DiscoveredDevice>.unmodifiable([
+            ...snapshot.discoveredDevices,
+            ...faros,
+          ]),
+        ));
+      }
+    } catch (error, stackTrace) {
+      logger.w('Faros SPP discovery failed: $error\n$stackTrace');
+    }
+    if (scanToken != _scanToken) return;
 
     _scanSubscription = _wearableManager.scanStream.listen(
       (incomingDevice) {

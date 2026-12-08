@@ -443,10 +443,26 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           DetailInfoRow(
-            label: 'Bluetooth Address',
-            value: Text(widget.device.deviceId),
-            showDivider: hasIdentifier || hasFirmware || hasHardware,
+            label: widget.device is FarosWearable ? 'Outgoing COM port' : 'Bluetooth Address',
+            value: Text(widget.device is FarosWearable
+                ? (widget.device as FarosWearable).port
+                : widget.device.deviceId),
+            showDivider: hasIdentifier || hasFirmware || hasHardware || widget.device is FarosWearable,
           ),
+          if (widget.device case final FarosWearable faros)
+            StreamBuilder<int>(
+              stream: Stream.periodic(const Duration(seconds: 1), (tick) => tick),
+              builder: (context, snapshot) => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Valid packets: ${faros.packets} • CRC candidates: ${faros.badCrc}'),
+                  Text('Estimated missing: ${faros.lostPackets} • Discontinuities: ${faros.discontinuities}'),
+                  const Text('ECG time is nominal and relative; not synchronized to other wearables.'),
+                  if (faros.failure != null) Text(faros.failure!),
+                  if (faros.stopWarning != null) Text(faros.stopWarning!),
+                ],
+              ),
+            ),
           if (hasIdentifier)
             DetailInfoRow(
               label: 'Device Identifier',

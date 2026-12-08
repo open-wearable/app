@@ -58,7 +58,7 @@ jobs:
 
       - name: Test app Faros and Recorder
         working-directory: open_wearable
-        run: flutter test test/widgets/devices/faros_connect_card_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart test/models/bluetooth_auto_connector_test.dart
+        run: flutter test test/models/faros_discovery_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart test/models/bluetooth_auto_connector_test.dart
 
       - name: Build Windows application
         working-directory: open_wearable

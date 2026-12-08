@@ -1,7 +1,7 @@
 # DCES — Faros 360 on Windows
 
 Scope: fixed verified mode-7 configuration wba14101110, one ECG channel,
-250 Hz, 1 µV/count. The SDK is pinned to commit f729b95b2367ac25fd5403286926ee4067e16290. No Python subprocess,
+250 Hz, 1 µV/count. The SDK is pinned in the app pubspec. No Python subprocess,
 proprietary SDK, device settings writes, or clock synchronization.
 
 ## Build and run
@@ -20,9 +20,15 @@ to the pinned commit; dependency resolution still needs verification.
 
 1. Close faros_live.py or any other serial client. The Faros must already be
    paired, in Online mode, with the verified configuration.
-2. Open Devices > Connect Devices. In the Bittium Faros 360 card, enter the
-   outgoing COM port (COM5 on the validated workstation, not a universal value).
-3. Select Connect Faros. Connection succeeds only after a CRC-valid ECG frame.
+2. Open Devices > Connect Devices and select Scan Again. On Windows the app
+   enumerates present SPP ports and matches nonzero remote addresses to cached
+   Bluetooth Classic devices whose name contains Faros. Turn off the name filter
+   (or set it to Faros) if needed. No port is opened or probed during discovery.
+3. Select Connect next to Faros 360 (COMx). The existing SPP transport opens
+   the selected outgoing port; connection succeeds only after a CRC-valid ECG frame.
+   If absent, pair the Faros in Windows and provision an outgoing SPP COM port.
+   This is local inventory discovery, not an over-the-air Classic inquiry or pairing.
+   An inventoried port is not proof the device is powered on or reachable.
 4. Open Sensors > live data. The ECG sensor is part of the existing live view.
    It streams while connected; no arbitrary configuration choices are exposed.
 5. Use the existing Sensors Recorder to start and stop a recording. The ECG

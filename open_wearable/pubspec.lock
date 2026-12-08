@@ -581,8 +581,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "c211320b10497786a2f7dea69ad4ccbd20093426"
-      resolved-ref: "c211320b10497786a2f7dea69ad4ccbd20093426"
+      ref: "f729b95b2367ac25fd5403286926ee4067e16290"
+      resolved-ref: "f729b95b2367ac25fd5403286926ee4067e16290"
       url: "https://github.com/open-wearable/open_earable_flutter.git"
     source: git
     version: "2.5.0"

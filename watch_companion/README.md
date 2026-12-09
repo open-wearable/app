@@ -1,12 +1,12 @@
 # DCES Galaxy Watch companion (research prototype)
 
-This branch integrates the open-source [TbWatchSensors](https://github.com/takyonxxx/TbWatchSensors) GATT protocol, pinned to `6e796a8adbebf0dcecf774c296df8a746935c0dc`. Its MIT license and copyright remain with the source. The preparation script applies checked edits to a separate checkout; it does not redistribute the Samsung SDK or modify upstream.
+This directory contains a source distribution adapting the open-source [TbWatchSensors](https://github.com/takyonxxx/TbWatchSensors) GATT protocol, pinned to `6e796a8adbebf0dcecf774c296df8a746935c0dc`. Its MIT license and copyright remain with the source. The checked edits from prepare.py are already applied to the source files in this directory. The script remains as provenance only. No Samsung SDK binary is distributed here. The Gradle 8.7 wrapper JAR is sourced from the official Gradle v8.7.0 release source tree (Apache-2.0).
 
 ## Build and installation
 
-1. Install Android Studio / JDK 17 / Android SDK 34 and Python 3. From this repository root run `python watch_companion/prepare.py ../dces-watch-companion`.
-2. Obtain Samsung Health Sensor SDK **1.4.1** using [Samsung's official process](https://developer.samsung.com/health/sensor/process.html). Place the authorized AAR at `../dces-watch-companion/watch/libs/samsung-health-sensor-api-1.4.1.aar`. Do not commit the AAR.
-3. Review the diff and build from the companion checkout: `./gradlew :watch:assembleDebug` (Windows: `gradlew.bat :watch:assembleDebug`). APK: `watch/build/outputs/apk/debug/watch-debug.apk`.
+1. Open this `watch_companion` directory as an Android Studio project. Use Android SDK 34 and JDK 17 with the included Gradle 8.7 wrapper.
+2. Obtain Samsung Health Sensor SDK **1.4.1** using [Samsung's official process](https://developer.samsung.com/health/sensor/process.html). Copy the authorized AAR to `watch/libs/samsung-health-sensor-api-1.4.1.aar`. Do not commit the AAR.
+3. Build the `watch` module from this directory: `./gradlew :watch:assembleDebug` (Windows: `gradlew.bat :watch:assembleDebug`). APK: `watch/build/outputs/apk/debug/watch-debug.apk`.
 4. Enable Samsung Health Sensor Service developer mode for research/debugging according to Samsung's docs. Use Android Studio or ADB over Wi-Fi to install the APK on the watch. Grant body-sensor and Bluetooth permissions. Stop Heart for Bluetooth during this test.
 5. Launch OpenWearables DCES on the watch. Pair/bond the watch and Windows host before the GATT subscription; the research bridge requests encrypted control/CCCD access and accepts one central. Do not use for participant sessions until security and data continuity have been qualified.
 6. Connect through OpenWearables. In Sensors / Configuration choose Continuous sensors (group) On, and enable the desired BLE output rows. The default routing is PPG, HR/IBI, accelerometer and gyro. For ECG, select On in the separate on-demand row and hold the watch electrode as required. The request times out after 35 seconds.
@@ -21,4 +21,4 @@ The research patch uses Samsung DataPoint timestamps (milliseconds, native clock
 
 ## Verification status
 
-Source anchors checked against pinned upstream; SDK and Android builds not executed here. Compatibility with Watch5 Pro, Samsung Health Sensor Service version, developer mode, simultaneous PPG/HR, screen-off streaming, encrypted GATT connection, ECG throughput and Recorder export are NOT yet proven. Do not use as a medical device.
+Source anchors checked against pinned upstream. Windows receiver CI passed; the Wear OS Android build has not yet been validated. Compatibility with Watch5 Pro, Samsung Health Sensor Service version, developer mode, simultaneous PPG/HR, screen-off streaming, encrypted GATT connection, ECG throughput and Recorder export are NOT yet proven. Do not use as a medical device.

@@ -1,0 +1,296 @@
+package tb.sw
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Binder
+import android.os.Build
+import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import tb.sw.shared.SensorProtocol
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+
+/**
+ * Long-running foreground service. Owns the Samsung sensor bridge and the GATT
+ * server; routes SDK callbacks to BLE notifications.
+ *
+ * Continuous streams (PPG/HR/ACC/Temp/EDA) flow whenever at least one owner
+ * holds a streaming reference. Two owners exist:
+ *   - `"ui"` — held while the dashboard Activity is in the foreground.
+ *   - `"ble"` — held between BLE central START_STREAM and STOP_STREAM commands.
+ *
+ * Either is sufficient — sensors run while the user is looking, while a phone
+ * is subscribed, or both. They stop only when both have released.
+ *
+ * On-demand measurements (ECG/BIA/MF-BIA/SpO2/SweatLoss) are independent of
+ * this reference count: they fire when their command arrives, regardless of
+ * UI state, and produce a one-shot result.
+ */
+class SensorStreamService : Service() {
+
+    private companion object {
+        const val TAG = "SensorStreamService"
+        const val CHANNEL_ID = "tbwatchsensors_stream"
+        const val NOTIFICATION_ID = 42
+        const val OWNER_BLE = "ble"
+        const val OWNER_UI = "ui"
+    }
+
+    /** Returned to the Activity when it binds. UI uses this to acquire/release. */
+    inner class LocalBinder : Binder() {
+        // In the research variant the PC owns the acquisition lifecycle.
+        fun acquireUi() = Unit
+        fun releaseUi() = Unit
+    }
+
+    private val binder = LocalBinder()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private lateinit var bridge: SamsungSensorBridge
+    private lateinit var androidBridge: AndroidSensorBridge
+    private lateinit var gatt: SensorGattServer
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    @Volatile private var sessionId: Int = 0
+    private var continuousJob: Job? = null
+    private var ondemandJob: Job? = null
+    private var ecgTimeout: Job? = null
+    private val commands = Handler(Looper.getMainLooper())
+    @Volatile private var bleActive = false
+    // Default DCES outputs: PPG, HR/IBI, ACC, GYRO. No GPS.
+    @Volatile private var routingMask = 0x17
+    private fun routed(bit: Int) = bleActive && (routingMask and (1 shl bit)) != 0
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        startForeground(NOTIFICATION_ID, buildNotification("Idle"))
+
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "TbWatchSensors:StreamWakeLock",
+        ).apply {
+            setReferenceCounted(false)
+            acquire(24 * 60 * 60 * 1000L)
+        }
+
+        bridge = SamsungSensorBridge(this)
+        androidBridge = AndroidSensorBridge(this)
+        gatt = SensorGattServer(this).apply {
+            commandListener = { cmd -> commands.post { handleCommand(cmd) }; Unit }
+            disconnectListener = { commands.post { bleStop(); cancelEcg() }; Unit }
+        }
+        bridge.connect()
+        gatt.start()
+
+        // Continuous fanout always runs — it's a no-op when nothing is in
+        // the flow channels, and starts delivering as soon as a tracker
+        // activates (which happens when someone calls acquire()).
+        startContinuousFanout()
+        startOnDemandFanout()
+
+        // Periodic status push.
+        scope.launch {
+            while (true) {
+                delay(2_000)
+                pushStatus()
+            }
+        }
+
+        // Stats refresh loop.
+        val startMs = System.currentTimeMillis()
+        scope.launch {
+            while (true) {
+                delay(1_000)
+                val uptime = (System.currentTimeMillis() - startMs) / 1000
+                val isStreaming = bridge.isStreaming
+                val currentSession = sessionId
+                val dropped = bridge.droppedPackets
+                val battery = readBatteryPercent().toInt() and 0xFF
+                WatchStats.computeRates(uptime)
+                WatchStats.update {
+                    copy(
+                        streaming = isStreaming,
+                        sessionId = currentSession,
+                        droppedPackets = dropped,
+                        batteryPct = battery,
+                    )
+                }
+                // Update the notification text so the OS shows the current state.
+                val notifText = if (isStreaming) "Streaming" else "Idle"
+                runCatching { startForeground(NOTIFICATION_ID, buildNotification(notifText)) }
+            }
+        }
+    }
+
+    private fun createChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "Sensor stream", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+
+    private fun buildNotification(state: String): Notification =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("TbWatchSensors")
+            .setContentText(state)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setOngoing(true)
+            .build()
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        } else 0
+        if (type != 0) {
+            startForeground(NOTIFICATION_ID,
+                buildNotification(if (bridge.isStreaming) "Streaming" else "Idle"), type)
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        continuousJob?.cancel()
+        ondemandJob?.cancel()
+        ecgTimeout?.cancel()
+        commands.removeCallbacksAndMessages(null)
+        runCatching { tb.sw.vario.VarioState.audio.release() }
+        bridge.disconnect()
+        gatt.stop()
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+        scope.cancel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    // -- Command handling ---------------------------------------------------
+
+    private fun handleCommand(cmd: Byte) {
+        when (val value = cmd.toInt() and 0xff) {
+            0x01 -> bleStart()
+            0x02 -> bleStop()
+            0x10 -> {
+                cancelEcg()
+                if (bridge.startEcgMeasurement()) {
+                    ecgTimeout = scope.launch {
+                        delay(35_000)
+                        commands.post { cancelEcg(); pushStatus() }
+                    }
+                }
+            }
+            0x1f -> cancelEcg()
+            0x20 -> Unit
+            in 0x30..0x37 -> routingMask = routingMask or (1 shl (value - 0x30))
+            in 0x40..0x47 -> routingMask = routingMask and (1 shl (value - 0x40)).inv()
+            else -> Log.d(TAG, "Unsupported research command $value")
+        }
+        pushStatus()
+    }
+
+    private fun bleStart() {
+        if (bleActive || bridge.mode != SamsungSensorBridge.Mode.Connected) return
+        sessionId++
+        bridge.acquire(OWNER_BLE)
+        androidBridge.acquire(OWNER_BLE)
+        bleActive = true
+        Log.i(TAG, "BLE central started streaming, session=$sessionId")
+    }
+
+    private fun bleStop() {
+        bleActive = false
+        bridge.release(OWNER_BLE)
+        androidBridge.release(OWNER_BLE)
+        Log.i(TAG, "BLE central stopped streaming")
+    }
+
+    private fun cancelEcg() {
+        ecgTimeout?.cancel()
+        ecgTimeout = null
+        bridge.cancelOnDemand()
+    }
+
+    // -- Fanout: bridge → BLE notifications --------------------------------
+
+    private fun startContinuousFanout() {
+        continuousJob = scope.launch {
+            launch { bridge.ppgFlow.collect { if (routed(0)) gatt.notifyPpg(it.toBytes()) } }
+            launch { bridge.hrFlow.collect { if (routed(1)) gatt.notifyHr(it.toBytes()) } }
+            launch { bridge.accFlow.collect { if (routed(2)) gatt.notifyAcc(it.toBytes()) } }
+            launch { bridge.tempFlow.collect { if (routed(3)) gatt.notifyTemp(it.toBytes()) } }
+            launch { bridge.edaFlow.collect { /* unsupported in this research profile */ } }
+            launch { androidBridge.gyroFlow.collect { if (routed(4)) gatt.notifyGyro(it.toBytes()) } }
+            launch { androidBridge.magFlow.collect { if (routed(5)) gatt.notifyMag(it.toBytes()) } }
+            launch {
+                androidBridge.baroFlow.collectLatest { pkt ->
+                    if (routed(6)) gatt.notifyBaro(pkt.toBytes())
+                    tb.sw.vario.VarioState.onPressureSample(pkt.pressureHpa)
+                }
+            }
+            launch { androidBridge.lightFlow.collect { if (routed(7)) gatt.notifyLight(it.toBytes()) } }
+        }
+    }
+
+    private fun startOnDemandFanout() {
+        ondemandJob = scope.launch {
+            launch { bridge.ecgFlow.collectLatest { gatt.notifyEcg(it.toBytes()) } }
+            launch { bridge.biaFlow.collectLatest { gatt.notifyBia(it.toBytes()) } }
+            launch { bridge.mfbiaFlow.collectLatest { gatt.notifyMfBia(it.toBytes()) } }
+            launch { bridge.spo2Flow.collectLatest { gatt.notifySpO2(it.toBytes()) } }
+            launch { bridge.sweatFlow.collectLatest { gatt.notifySweat(it.toBytes()) } }
+        }
+    }
+
+    // -- Status -------------------------------------------------------------
+
+    private fun pushStatus() {
+        val battery = readBatteryPercent()
+        val active = when (WatchStats.state.value.activeMeasurement) {
+            "ECG" -> SensorProtocol.MEASURE_ECG
+            "BIA" -> SensorProtocol.MEASURE_BIA
+            "MF-BIA" -> SensorProtocol.MEASURE_MFBIA
+            "SpO2" -> SensorProtocol.MEASURE_SPO2
+            "Sweat" -> SensorProtocol.MEASURE_SWEAT
+            else -> SensorProtocol.MEASURE_NONE
+        }
+        val pkt = SensorProtocol.StatusPacket(
+            sessionId = sessionId,
+            droppedPackets = bridge.droppedPackets.coerceAtMost(Short.MAX_VALUE.toInt()).toShort(),
+            batteryPercent = battery,
+            streaming = bleActive && bridge.mode == SamsungSensorBridge.Mode.Connected,
+            sampleRateHz = 25,
+            activeMeasurement = active,
+            pad2 = 0x44430000 or routingMask,
+        )
+        gatt.notifyStatus(pkt.toBytes())
+    }
+
+    private fun readBatteryPercent(): Byte {
+        return try {
+            val bm = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+            val capacity = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            if (capacity in 0..100) capacity.toByte() else (-1).toByte()
+        } catch (_: Throwable) { (-1).toByte() }
+    }
+}

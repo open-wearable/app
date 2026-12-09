@@ -19,7 +19,10 @@ import android.content.pm.ApplicationInfo
 import android.os.ParcelUuid
 import android.util.Log
 import tb.sw.shared.SensorProtocol
-import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
+import java.util.ArrayDeque
+import android.os.Build
+import android.bluetooth.BluetoothStatusCodes
 
 /**
  * GATT peripheral on the watch. Hosts the TbWatchSensors service, advertises it, and
@@ -33,7 +36,8 @@ class SensorGattServer(private val context: Context) {
 
     private companion object {
         const val TAG = "SensorGattServer"
-        const val DEVICE_NAME = "TbWatchSensors"
+        const val DEVICE_NAME = "OpenWearables DCES"
+        const val MAX_PENDING = 256
     }
 
     private val btManager =
@@ -55,11 +59,20 @@ class SensorGattServer(private val context: Context) {
     else BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
 
 
-    private var gattServer: BluetoothGattServer? = null
+    private val lock = Any()
+    @Volatile private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
 
-    // CharacteristicUUID -> set of subscribed devices.
-    private val subscribers = ConcurrentHashMap<java.util.UUID, MutableSet<BluetoothDevice>>()
+    // A system LE link (including the paired phone) is not a research session.
+    // The first valid CCCD subscription to this service claims the session.
+    private var activeDevice: BluetoothDevice? = null
+    private val subscriptions = mutableSetOf<UUID>()
+    private data class Notification(val uuid: UUID, val bytes: ByteArray)
+    private val pending = ArrayDeque<Notification>()
+    private var inFlight: Notification? = null
+    private var latestStatus: ByteArray? = null
+    @Volatile var notificationDrops: Int = 0
+        private set
 
     var commandListener: ((Byte) -> Unit)? = null
     var disconnectListener: (() -> Unit)? = null
@@ -67,19 +80,34 @@ class SensorGattServer(private val context: Context) {
     fun start() {
         if (gattServer != null) return
 
-        gattServer = btManager.openGattServer(context, gattCallback).apply {
-            addService(buildService())
+        val server = btManager.openGattServer(context, gattCallback)
+        if (server == null) {
+            Log.e(TAG, "Unable to open GATT server")
+            return
         }
-        startAdvertising()
-        Log.i(TAG, "GATT server started, advertising '$DEVICE_NAME'")
+        gattServer = server
+        Log.i(TAG, "Registering GATT: requiresBond=$requiresBond control=$writePermission CCCD=$cccdPermissions")
+        // Advertising starts in onServiceAdded, after all attributes exist.
+        if (!server.addService(buildService())) {
+            Log.e(TAG, "GATT addService refused")
+            stop()
+        }
     }
 
     fun stop() {
-        runCatching { advertiser?.stopAdvertising(advertiseCallback) }
-        runCatching { gattServer?.close() }
-        advertiser = null
-        gattServer = null
-        subscribers.clear()
+        synchronized(lock) {
+            runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+            val server = gattServer
+            gattServer = null
+            runCatching { server?.close() }
+            advertiser = null
+            activeDevice = null
+            subscriptions.clear()
+            pending.clear()
+            inFlight = null
+            latestStatus = null
+            WatchStats.update { copy(gattAdvertising = false, gattConnections = 0, gattSubscribers = 0) }
+        }
     }
 
     // -- Notification senders ----------------------------------------------
@@ -101,16 +129,61 @@ class SensorGattServer(private val context: Context) {
     fun notifyGps(bytes: ByteArray) = notify(SensorProtocol.CHAR_GPS_UUID, bytes)
     fun notifyStatus(bytes: ByteArray) = notify(SensorProtocol.CHAR_STATUS_UUID, bytes)
 
-    private fun notify(charUuid: java.util.UUID, bytes: ByteArray) {
-        val server = gattServer ?: return
-        val service = server.getService(SensorProtocol.SERVICE_UUID) ?: return
-        val char = service.getCharacteristic(charUuid) ?: return
-        val devices = subscribers[charUuid] ?: return
-        char.value = bytes
-        for (d in devices) {
-            runCatching { server.notifyCharacteristicChanged(d, char, false) }
-            WatchStats.addBytes(bytes.size + 3) // +3 for ATT NTF header overhead
+    private fun notify(charUuid: UUID, bytes: ByteArray) {
+        synchronized(lock) {
+            if (charUuid == SensorProtocol.CHAR_STATUS_UUID) latestStatus = bytes.copyOf()
+            if (activeDevice == null || charUuid !in subscriptions) return
+            if (charUuid == SensorProtocol.CHAR_STATUS_UUID) pending.removeAll { it.uuid == charUuid }
+            if (pending.size >= MAX_PENDING) {
+                recordDrop("queue full")
+                if (charUuid != SensorProtocol.CHAR_STATUS_UUID) return
+                pending.removeLast()
+            }
+            val item = Notification(charUuid, bytes.copyOf())
+            if (charUuid == SensorProtocol.CHAR_STATUS_UUID) pending.addFirst(item)
+            else pending.addLast(item)
+            sendNext()
         }
+    }
+
+    // Android requires the previous onNotificationSent callback before
+    // sending another notification. All streams share this bounded queue.
+    private fun sendNext() {
+        if (inFlight != null) return
+        val server = gattServer ?: return
+        val device = activeDevice ?: return
+        val service = server.getService(SensorProtocol.SERVICE_UUID) ?: return
+        while (pending.isNotEmpty()) {
+            val item = pending.removeFirst()
+            if (item.uuid !in subscriptions) continue
+            val characteristic = service.getCharacteristic(item.uuid) ?: continue
+            inFlight = item
+            val sent = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    server.notifyCharacteristicChanged(device, characteristic, false, item.bytes) ==
+                        BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    characteristic.value = item.bytes
+                    @Suppress("DEPRECATION")
+                    server.notifyCharacteristicChanged(device, characteristic, false)
+                }
+            }.getOrDefault(false)
+            if (sent) return
+            inFlight = null
+            recordDrop("notification rejected")
+        }
+    }
+
+    private fun recordDrop(reason: String) {
+        notificationDrops++
+        if (notificationDrops == 1 || notificationDrops % 100 == 0) {
+            Log.w(TAG, "$reason; dropped=$notificationDrops")
+        }
+    }
+
+    fun clearPendingData() {
+        synchronized(lock) { pending.removeAll { it.uuid != SensorProtocol.CHAR_STATUS_UUID } }
     }
 
     // -- Service definition -------------------------------------------------
@@ -153,10 +226,13 @@ class SensorGattServer(private val context: Context) {
     }
 
     private fun buildNotifyCharacteristic(uuid: java.util.UUID): BluetoothGattCharacteristic {
+        // Streams are notification endpoints. Only status is readable.
+        val isStatus = uuid == SensorProtocol.CHAR_STATUS_UUID
         val char = BluetoothGattCharacteristic(
             uuid,
-            BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_READ,
-            readPermission,
+            BluetoothGattCharacteristic.PROPERTY_NOTIFY or
+                (if (isStatus) BluetoothGattCharacteristic.PROPERTY_READ else 0),
+            if (isStatus) readPermission else 0,
         )
         char.addDescriptor(
             BluetoothGattDescriptor(
@@ -214,96 +290,154 @@ class SensorGattServer(private val context: Context) {
 
     // -- GATT server callback ----------------------------------------------
 
-    private val gattCallback = object : BluetoothGattServerCallback() {
+    private fun updateSessionStats() {
+        WatchStats.update {
+            copy(gattConnections = if (activeDevice == null) 0 else 1,
+                gattSubscribers = subscriptions.size)
+        }
+    }
 
-        @Volatile private var connectedCount = 0
-        @Volatile private var activeDevice: BluetoothDevice? = null
+    private fun releaseSession() {
+        activeDevice = null
+        subscriptions.clear()
+        pending.clear()
+        inFlight = null
+        updateSessionStats()
+        disconnectListener?.invoke()
+    }
+
+    private fun authorized(device: BluetoothDevice): Boolean =
+        !requiresBond || device.bondState == BluetoothDevice.BOND_BONDED
+
+    private fun respondRead(device: BluetoothDevice, requestId: Int, offset: Int,
+                            bytes: ByteArray) {
+        val validOffset = offset in 0..bytes.size
+        gattServer?.sendResponse(device, requestId,
+            if (validOffset) BluetoothGatt.GATT_SUCCESS else BluetoothGatt.GATT_INVALID_OFFSET,
+            offset, if (validOffset) bytes.copyOfRange(offset, bytes.size) else null)
+    }
+
+    private val gattCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (service.uuid != SensorProtocol.SERVICE_UUID || gattServer == null) return
+            Log.i(TAG, "Service added: status=$status uuid=${service.uuid}")
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                for (characteristic in service.characteristics) {
+                    Log.i(TAG, "GATT ${characteristic.uuid}: properties=${characteristic.properties} permissions=${characteristic.permissions} CCCD=${characteristic.getDescriptor(SensorProtocol.CCCD_UUID)?.permissions}")
+                }
+                startAdvertising()
+            } else {
+                Log.e(TAG, "GATT registration failed: $status")
+                stop()
+            }
+        }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
-            Log.i(TAG, "conn change ${device.address} status=$status state=$newState")
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                if (activeDevice != null && activeDevice != device) {
-                    gattServer?.cancelConnection(device)
+            Log.i(TAG, "Link change status=$status state=$newState bond=${device.bondState}")
+            // Do not cancel or claim unrelated Android system connections.
+            synchronized(lock) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED && activeDevice == device) {
+                    releaseSession()
+                }
+            }
+        }
+
+        override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int,
+                                                 offset: Int, characteristic: BluetoothGattCharacteristic) {
+            synchronized(lock) {
+                if (!authorized(device)) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null)
                     return
                 }
-                activeDevice = device
-                connectedCount = 1
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                if (activeDevice != device) return
-                activeDevice = null
-                connectedCount = 0
-                disconnectListener?.invoke()
-                subscribers.values.forEach { it.remove(device) }
-                val totalSubs = subscribers.values.sumOf { it.size }
-                WatchStats.update {
-                    copy(gattConnections = connectedCount, gattSubscribers = totalSubs)
+                val bytes = latestStatus
+                if (characteristic.uuid == SensorProtocol.CHAR_STATUS_UUID && bytes != null) {
+                    respondRead(device, requestId, offset, bytes)
+                } else {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null)
                 }
-                return
             }
-            WatchStats.update { copy(gattConnections = connectedCount) }
+        }
+
+        override fun onDescriptorReadRequest(device: BluetoothDevice, requestId: Int,
+                                             offset: Int, descriptor: BluetoothGattDescriptor) {
+            synchronized(lock) {
+                if (!authorized(device)) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null)
+                    return
+                }
+                if (descriptor.uuid != SensorProtocol.CCCD_UUID) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_READ_NOT_PERMITTED, offset, null)
+                    return
+                }
+                val enabled = activeDevice == device && descriptor.characteristic.uuid in subscriptions
+                respondRead(device, requestId, offset,
+                    if (enabled) BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    else BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+            }
         }
 
         override fun onCharacteristicWriteRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            characteristic: BluetoothGattCharacteristic,
-            preparedWrite: Boolean,
-            responseNeeded: Boolean,
-            offset: Int,
-            value: ByteArray,
+            device: BluetoothDevice, requestId: Int, characteristic: BluetoothGattCharacteristic,
+            preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
         ) {
-            if (activeDevice != device || (requiresBond && device.bondState != BluetoothDevice.BOND_BONDED)) {
-                if (responseNeeded) gattServer?.sendResponse(device, requestId,
-                    BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null)
-                return
-            }
-            if (preparedWrite || offset != 0 || characteristic.uuid != SensorProtocol.CHAR_CONTROL_UUID || value.size != 1) {
-                if (responseNeeded) gattServer?.sendResponse(device, requestId,
-                    BluetoothGatt.GATT_FAILURE, offset, null)
-                return
-            }
-            commandListener?.invoke(value[0])
-            if (responseNeeded) {
-                gattServer?.sendResponse(
-                    device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value,
-                )
+            synchronized(lock) {
+                val status = when {
+                    !authorized(device) -> BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
+                    activeDevice != device -> BluetoothGatt.GATT_WRITE_NOT_PERMITTED
+                    preparedWrite || offset != 0 || characteristic.uuid != SensorProtocol.CHAR_CONTROL_UUID ||
+                        value.size != 1 -> BluetoothGatt.GATT_FAILURE
+                    else -> BluetoothGatt.GATT_SUCCESS
+                }
+                if (responseNeeded) gattServer?.sendResponse(device, requestId, status, offset, null)
+                if (status == BluetoothGatt.GATT_SUCCESS) commandListener?.invoke(value[0])
+                else Log.w(TAG, "Control refused: status=$status")
             }
         }
 
         override fun onDescriptorWriteRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            descriptor: BluetoothGattDescriptor,
-            preparedWrite: Boolean,
-            responseNeeded: Boolean,
-            offset: Int,
-            value: ByteArray,
+            device: BluetoothDevice, requestId: Int, descriptor: BluetoothGattDescriptor,
+            preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray,
         ) {
-            if (activeDevice != device || (requiresBond && device.bondState != BluetoothDevice.BOND_BONDED)) {
-                if (responseNeeded) gattServer?.sendResponse(device, requestId,
-                    BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null)
-                return
+            synchronized(lock) {
+                val enable = value.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                val disable = value.contentEquals(BluetoothGattDescriptor.DISABLE_NOTIFICATION_VALUE)
+                val status = when {
+                    !authorized(device) -> BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION
+                    activeDevice != null && activeDevice != device -> BluetoothGatt.GATT_WRITE_NOT_PERMITTED
+                    descriptor.uuid != SensorProtocol.CCCD_UUID || preparedWrite || offset != 0 ||
+                        (!enable && !disable) -> BluetoothGatt.GATT_FAILURE
+                    else -> BluetoothGatt.GATT_SUCCESS
+                }
+                val uuid = descriptor.characteristic.uuid
+                Log.i(TAG, "CCCD $uuid enable=$enable status=$status bond=${device.bondState}")
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    if (enable) {
+                        activeDevice = device
+                        subscriptions.add(uuid)
+                    } else {
+                        subscriptions.remove(uuid)
+                        pending.removeAll { it.uuid == uuid }
+                    }
+                    updateSessionStats()
+                }
+                if (responseNeeded) gattServer?.sendResponse(device, requestId, status, offset, null)
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    if (activeDevice == device && subscriptions.isEmpty()) releaseSession()
+                    else if (enable && uuid == SensorProtocol.CHAR_STATUS_UUID) {
+                        latestStatus?.let { notify(uuid, it) }
+                    }
+                }
             }
-            if (preparedWrite || offset != 0 || value.size != 2) {
-                if (responseNeeded) gattServer?.sendResponse(device, requestId,
-                    BluetoothGatt.GATT_FAILURE, offset, null)
-                return
-            }
-            if (descriptor.uuid == SensorProtocol.CCCD_UUID) {
-                val charUuid = descriptor.characteristic.uuid
-                val enable = value.contentEquals(
-                    BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                )
-                val set = subscribers.getOrPut(charUuid) { java.util.Collections.newSetFromMap(ConcurrentHashMap()) }
-                if (enable) set.add(device) else set.remove(device)
-                Log.i(TAG, "subscription $charUuid for ${device.address} enable=$enable")
-                val totalSubs = subscribers.values.sumOf { it.size }
-                WatchStats.update { copy(gattSubscribers = totalSubs) }
-            }
-            if (responseNeeded) {
-                gattServer?.sendResponse(
-                    device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value,
-                )
+        }
+
+        override fun onNotificationSent(device: BluetoothDevice, status: Int) {
+            synchronized(lock) {
+                if (activeDevice != device) return
+                val item = inFlight ?: return
+                inFlight = null
+                if (status == BluetoothGatt.GATT_SUCCESS) WatchStats.addBytes(item.bytes.size + 3)
+                else recordDrop("notification completion status=$status")
+                sendNext()
             }
         }
     }

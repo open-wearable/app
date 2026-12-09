@@ -1,6 +1,6 @@
 # DCES Galaxy Watch companion (research prototype)
 
-This directory contains a source distribution adapting the open-source [TbWatchSensors](https://github.com/takyonxxx/TbWatchSensors) GATT protocol, pinned to `6e796a8adbebf0dcecf774c296df8a746935c0dc`. Its MIT license and copyright remain with the source. The checked edits from prepare.py are already applied to the source files in this directory. The script remains as provenance only. No Samsung SDK binary is distributed here. The Gradle 8.7 wrapper JAR is sourced from the official Gradle v8.7.0 release source tree (Apache-2.0).
+This directory contains a source distribution adapting the open-source [TbWatchSensors](https://github.com/takyonxxx/TbWatchSensors) GATT protocol, pinned to `6e796a8adbebf0dcecf774c296df8a746935c0dc`. Its MIT license and copyright remain with the source. The initial checked edits from prepare.py are applied to the source files in this directory. The script is historical provenance only; subsequent fixes are maintained directly in the source files. No Samsung SDK binary is distributed here. The Gradle 8.7 wrapper JAR is sourced from the official Gradle v8.7.0 release source tree (Apache-2.0).
 
 ## Build and installation
 
@@ -8,7 +8,7 @@ This directory contains a source distribution adapting the open-source [TbWatchS
 2. Obtain Samsung Health Sensor SDK **1.4.1** using [Samsung's official process](https://developer.samsung.com/health/sensor/process.html). Copy the authorized AAR to `watch/libs/samsung-health-sensor-api-1.4.1.aar`. Do not commit the AAR.
 3. Build the `watch` module from this directory: `./gradlew :watch:assembleDebug` (Windows: `gradlew.bat :watch:assembleDebug`). APK: `watch/build/outputs/apk/debug/watch-debug.apk`.
 4. Enable Samsung Health Sensor Service developer mode for research/debugging according to Samsung's docs. Use Android Studio or ADB over Wi-Fi to install the APK on the watch. Grant body-sensor and Bluetooth permissions. Stop Heart for Bluetooth during this test.
-5. Launch OpenWearables DCES on the watch. Pair/bond the watch and Windows host before the GATT subscription; the research bridge requests encrypted control/CCCD access and accepts one central. Do not use for participant sessions until security and data continuity have been qualified.
+5. Launch OpenWearables DCES on the watch. The debug build permits an unbonded BLE connection for controlled local tests only; traffic may be unencrypted and a nearby central may access the data. Release builds still require bonding and encrypted control/CCCD access. Both accept one central. Stop the debug service after testing, and do not use it for participant sessions or sensitive recordings. Wi-Fi ADB pairing is unrelated to BLE pairing.
 6. Connect through OpenWearables. In Sensors / Configuration choose Continuous sensors (group) On, and enable the desired BLE output rows. The default routing is PPG, HR/IBI, accelerometer and gyro. For ECG, select On in the separate on-demand row and hold the watch electrode as required. The request times out after 35 seconds.
 
 ## Protocol details

@@ -15,6 +15,7 @@ import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.ParcelUuid
 import android.util.Log
 import tb.sw.shared.SensorProtocol
@@ -38,6 +39,21 @@ class SensorGattServer(private val context: Context) {
     private val btManager =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val btAdapter = btManager.adapter
+
+    // Only the local debug build may stream without a bonded, encrypted link.
+    // Never use this mode for participant recordings.
+    private val requiresBond =
+        (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) == 0
+    private val readPermission = if (requiresBond)
+        BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+    else BluetoothGattCharacteristic.PERMISSION_READ
+    private val writePermission = if (requiresBond)
+        BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+    else BluetoothGattCharacteristic.PERMISSION_WRITE
+    private val cccdPermissions = if (requiresBond)
+        BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED or BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
+    else BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
+
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -130,7 +146,7 @@ class SensorGattServer(private val context: Context) {
             BluetoothGattCharacteristic(
                 SensorProtocol.CHAR_CONTROL_UUID,
                 BluetoothGattCharacteristic.PROPERTY_WRITE,
-                BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED,
+                writePermission,
             )
         )
         return service
@@ -140,12 +156,12 @@ class SensorGattServer(private val context: Context) {
         val char = BluetoothGattCharacteristic(
             uuid,
             BluetoothGattCharacteristic.PROPERTY_NOTIFY or BluetoothGattCharacteristic.PROPERTY_READ,
-            BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED,
+            readPermission,
         )
         char.addDescriptor(
             BluetoothGattDescriptor(
                 SensorProtocol.CCCD_UUID,
-                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED or BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED,
+                cccdPermissions,
             )
         )
         return char
@@ -236,7 +252,7 @@ class SensorGattServer(private val context: Context) {
             offset: Int,
             value: ByteArray,
         ) {
-            if (activeDevice != device || device.bondState != BluetoothDevice.BOND_BONDED) {
+            if (activeDevice != device || (requiresBond && device.bondState != BluetoothDevice.BOND_BONDED)) {
                 if (responseNeeded) gattServer?.sendResponse(device, requestId,
                     BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null)
                 return
@@ -263,7 +279,7 @@ class SensorGattServer(private val context: Context) {
             offset: Int,
             value: ByteArray,
         ) {
-            if (activeDevice != device || device.bondState != BluetoothDevice.BOND_BONDED) {
+            if (activeDevice != device || (requiresBond && device.bondState != BluetoothDevice.BOND_BONDED)) {
                 if (responseNeeded) gattServer?.sendResponse(device, requestId,
                     BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION, offset, null)
                 return

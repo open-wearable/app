@@ -8,6 +8,7 @@ import tb.sw.shared.SensorProtocol.SweatPacket
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Live runtime stats for the watch dashboard.
@@ -21,6 +22,7 @@ object WatchStats {
     data class Snapshot(
         // Connection state
         val samsungSdkState: String = "Initializing…",
+        val trackerIssue: String = "",
         val gattAdvertising: Boolean = false,
         val gattSubscribers: Int = 0,
         val gattConnections: Int = 0,
@@ -116,7 +118,7 @@ object WatchStats {
     private var lastBytes: Long = 0
 
     fun update(transform: Snapshot.() -> Snapshot) {
-        _state.value = _state.value.transform()
+        _state.update(transform)
     }
 
     // -- Continuous-sample callbacks ---------------------------------------

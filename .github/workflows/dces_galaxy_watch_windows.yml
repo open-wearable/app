@@ -3,7 +3,7 @@ name: DCES Galaxy Watch Windows validation
 on:
   push:
     branches:
-      - dces/galaxy-watch-capabilities
+      - main
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: open-wearable/open_earable_flutter
-          ref: 5fd7fe6aa63a59ba296fbd94a97375e6eee8df53
+          ref: 92c49abcb70a22ec918a5eba422c25d395f28552
           path: _dces_sdk
           persist-credentials: false
 
@@ -42,16 +42,12 @@ jobs:
         run: |
           flutter pub get
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          flutter test test/galaxy_watch_protocol_test.dart test/galaxy_watch_factory_test.dart test/ble_heart_rate_factory_test.dart
+          flutter test test/galaxy_watch_protocol_test.dart test/galaxy_watch_factory_test.dart test/ble_heart_rate_factory_test.dart test/ble_manager_subscription_test.dart test/ble_manager_power_cycle_test.dart
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test app icon and existing Recorder
         working-directory: open_wearable
         run: flutter test test/widgets/devices/wearable_icon_test.dart test/view_models/sensor_recorder_provider_test.dart
-
-      - name: Validate pinned companion source preparation
-        shell: pwsh
-        run: python watch_companion/prepare.py "$env:RUNNER_TEMP/dces-watch-companion"
 
       - name: Build Windows application
         working-directory: open_wearable

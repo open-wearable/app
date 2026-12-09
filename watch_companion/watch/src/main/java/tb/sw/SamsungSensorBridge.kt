@@ -59,6 +59,7 @@ class SamsungSensorBridge(private val context: Context) {
         private set
 
     private var trackingService: HealthTrackingService? = null
+    private var supportedTypes: Set<HealthTrackerType>? = null
 
     // Continuous trackers (active during streaming)
     private var ppgTracker: HealthTracker? = null
@@ -119,14 +120,26 @@ class SamsungSensorBridge(private val context: Context) {
     private val connectionListener = object : ConnectionListener {
         override fun onConnectionSuccess() {
             Log.i(TAG, "Health Tracking Service connected")
-            mode = Mode.Connected
-            WatchStats.update { copy(samsungSdkState = "Connected") }
+            synchronized(ownersLock) {
+                if (mode != Mode.Connecting) return
+                mode = Mode.Connected
+                supportedTypes = runCatching {
+                    trackingService?.getTrackingCapability()?.getSupportHealthTrackerTypes()?.toSet()
+                }.onFailure { Log.e(TAG, "Capability query failed", it) }.getOrNull()
+                Log.i(TAG, "Supported trackers: $supportedTypes")
+                WatchStats.update { copy(samsungSdkState = "Connected", trackerIssue = "") }
+                // A START command may arrive before the asynchronous SDK callback.
+                if (owners.isNotEmpty()) startContinuousInternal()
+            }
         }
 
         override fun onConnectionEnded() {
             Log.i(TAG, "Health Tracking Service disconnected")
-            mode = Mode.Disconnected
-            continuousStarted = false
+            synchronized(ownersLock) {
+                mode = Mode.Disconnected
+                stopContinuousInternal()
+                supportedTypes = null
+            }
             WatchStats.update { copy(samsungSdkState = "Disconnected") }
         }
 
@@ -156,9 +169,8 @@ class SamsungSensorBridge(private val context: Context) {
         }
 
         try {
-            trackingService = HealthTrackingService(connectionListener, context).also {
-                it.connectService()
-            }
+            trackingService = HealthTrackingService(connectionListener, context)
+            trackingService?.connectService()
         } catch (t: Throwable) {
             Log.e(TAG, "Health Tracking Service init failed: ${t.message}")
             mode = Mode.Disconnected
@@ -188,10 +200,10 @@ class SamsungSensorBridge(private val context: Context) {
      */
     fun acquire(tag: String) {
         synchronized(ownersLock) {
-            val wasEmpty = owners.isEmpty()
             owners += tag
             WatchStats.update { copy(streamOwners = owners.size) }
-            if (wasEmpty) startContinuousInternal()
+            if (mode == Mode.Disconnected) connect()
+            if (mode == Mode.Connected && !continuousStarted) startContinuousInternal()
         }
     }
 
@@ -216,6 +228,7 @@ class SamsungSensorBridge(private val context: Context) {
         val service = trackingService ?: return
         if (mode != Mode.Connected) return
 
+        WatchStats.update { copy(trackerIssue = "") }
         ppgTracker = attachContinuous(
             service, HealthTrackerType.PPG_CONTINUOUS,
             ppgArg = setOf(PpgType.GREEN, PpgType.RED, PpgType.IR),
@@ -235,8 +248,19 @@ class SamsungSensorBridge(private val context: Context) {
         )
         // EDA is outside the DCES profile and may not exist on Watch5.
 
-        continuousStarted = true
-        Log.i(TAG, "Continuous trackers started")
+        continuousStarted = listOf(ppgTracker, hrTracker, accTracker, tempTracker).any { it != null }
+        Log.i(TAG, "Trackers registered PPG=${ppgTracker != null} HR=${hrTracker != null} ACC=${accTracker != null} TEMP=${tempTracker != null}")
+    }
+
+    fun flushContinuous() {
+        synchronized(ownersLock) {
+            if (!continuousStarted) return
+            listOfNotNull(ppgTracker, hrTracker, accTracker, tempTracker).forEach {
+                runCatching { it.flush() }.onFailure { error ->
+                    Log.w(TAG, "Tracker flush failed: ${error.message}")
+                }
+            }
+        }
     }
 
     private fun stopContinuousInternal() {
@@ -264,23 +288,42 @@ class SamsungSensorBridge(private val context: Context) {
         onData: (DataPoint) -> Unit,
         name: String,
     ): HealthTracker? {
+        if (supportedTypes?.contains(type) == false) {
+            reportTrackerIssue(name, "Not supported by watch")
+            return null
+        }
         return runCatching {
             val tracker = if (ppgArg != null) {
                 service.getHealthTracker(type, ppgArg)
             } else service.getHealthTracker(type)
             tracker.setEventListener(object : HealthTracker.TrackerEventListener {
+                private var firstBatch = true
                 override fun onDataReceived(list: MutableList<DataPoint>) {
-                    for (dp in list) onData(dp)
+                    if (firstBatch && list.isNotEmpty()) {
+                        firstBatch = false
+                        Log.i(TAG, "$name first batch: ${list.size} data points")
+                    }
+                    for (dp in list) {
+                        runCatching { onData(dp) }.onFailure {
+                            reportTrackerIssue(name, "Decode error: ${it.message}")
+                        }
+                    }
                 }
                 override fun onFlushCompleted() = Unit
                 override fun onError(error: HealthTracker.TrackerError) {
-                    Log.w(TAG, "$name tracker error: $error")
+                    reportTrackerIssue(name, error.toString())
                 }
             })
             tracker
         }.onFailure {
-            Log.w(TAG, "$name tracker not available: ${it.message}")
+            reportTrackerIssue(name, it.message ?: "Tracker unavailable")
         }.getOrNull()
+    }
+
+    private fun reportTrackerIssue(name: String, message: String) {
+        val issue = "$name: $message"
+        Log.w(TAG, issue)
+        WatchStats.update { copy(trackerIssue = issue) }
     }
 
     private fun attachOnDemand(
@@ -393,6 +436,10 @@ class SamsungSensorBridge(private val context: Context) {
         val green = dp.getValue(ValueKey.PpgSet.PPG_GREEN) ?: return
         val red = dp.getValue(ValueKey.PpgSet.PPG_RED) ?: return
         val ir = dp.getValue(ValueKey.PpgSet.PPG_IR) ?: return
+        // Samsung uses negative status values to signal invalid samples.
+        if (listOf(dp.getValue(ValueKey.PpgSet.GREEN_STATUS),
+                dp.getValue(ValueKey.PpgSet.RED_STATUS),
+                dp.getValue(ValueKey.PpgSet.IR_STATUS)).any { it != null && it < 0 }) return
         if (ppgCh.trySend(PpgPacket(ts, green, red, ir, 0)).isSuccess) {
             WatchStats.onPpgSample(green, red, ir)
         } else droppedPackets++
@@ -400,10 +447,13 @@ class SamsungSensorBridge(private val context: Context) {
 
     private fun onHr(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
-        val bpm = (dp.getValue(ValueKey.HeartRateSet.HEART_RATE) ?: 0).toShort()
+        val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
+        val hrStatus = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
+        val bpm = (if (hr != null && hr > 0 && (hrStatus == null || hrStatus == 1)) hr else 0).toShort()
         val intervals = dp.getValue(ValueKey.HeartRateSet.IBI_LIST).orEmpty()
         val statuses = dp.getValue(ValueKey.HeartRateSet.IBI_STATUS_LIST).orEmpty()
         val ibi = intervals.zip(statuses).firstOrNull { (v, s) -> v > 0 && s == 0 }?.first?.toShort() ?: 0.toShort()
+        if (bpm <= 0 && ibi <= 0) return
         if (hrCh.trySend(HrPacket(ts, bpm, ibi)).isSuccess) {
             WatchStats.onHrSample(bpm.toInt(), ibi.toInt())
         } else droppedPackets++
@@ -412,9 +462,9 @@ class SamsungSensorBridge(private val context: Context) {
     private fun onAcc(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
         // Galaxy Watch reports raw counts; SDK doc says 1 g ~= 4096 counts.
-        val rawX = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X) ?: 0).toFloat()
-        val rawY = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y) ?: 0).toFloat()
-        val rawZ = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z) ?: 0).toFloat()
+        val rawX = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X) ?: return).toFloat()
+        val rawY = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y) ?: return).toFloat()
+        val rawZ = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z) ?: return).toFloat()
         val k = 9.80665f / 4096f
         val x = rawX * k; val y = rawY * k; val z = rawZ * k
         if (accCh.trySend(AccPacket(ts, x, y, z)).isSuccess) {
@@ -424,8 +474,10 @@ class SamsungSensorBridge(private val context: Context) {
 
     private fun onTemp(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
-        val skin = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: 0f
-        val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE) ?: 0f
+        val skin = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: return
+        val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE) ?: return
+        val status = dp.getValue(ValueKey.SkinTemperatureSet.STATUS)
+        if (status != null && status != 0) return
         if (tempCh.trySend(TempPacket(ts, skin, ambient)).isSuccess) {
             WatchStats.onTempSample(skin, ambient)
         } else droppedPackets++

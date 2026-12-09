@@ -12,8 +12,8 @@ android {
         applicationId = "com.tbiliyor.watchsensors.dces"
         minSdk = 30          // Wear OS 4 baseline
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
 
     buildFeatures { compose = true }

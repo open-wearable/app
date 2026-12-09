@@ -106,13 +106,18 @@ class SensorStreamService : Service() {
         startContinuousFanout()
         startOnDemandFanout()
 
-        // Periodic status push.
+        // Samsung batches continuous data when the display is off.
+        // Flush on the main command handler; do not rely on screen-on tracking.
         scope.launch {
             while (true) {
                 delay(2_000)
-                pushStatus()
+                commands.post {
+                    if (bleActive && !pm.isInteractive) bridge.flushContinuous()
+                    pushStatus()
+                }
             }
         }
+        pushStatus()
 
         // Stats refresh loop.
         val startMs = System.currentTimeMillis()
@@ -120,9 +125,9 @@ class SensorStreamService : Service() {
             while (true) {
                 delay(1_000)
                 val uptime = (System.currentTimeMillis() - startMs) / 1000
-                val isStreaming = bridge.isStreaming
+                val isStreaming = bleActive
                 val currentSession = sessionId
-                val dropped = bridge.droppedPackets
+                val dropped = bridge.droppedPackets + androidBridge.droppedPackets + gatt.notificationDrops
                 val battery = readBatteryPercent().toInt() and 0xFF
                 WatchStats.computeRates(uptime)
                 WatchStats.update {
@@ -151,7 +156,7 @@ class SensorStreamService : Service() {
 
     private fun buildNotification(state: String): Notification =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("TbWatchSensors")
+            .setContentTitle("OpenWearables DCES")
             .setContentText(state)
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setOngoing(true)
@@ -176,6 +181,8 @@ class SensorStreamService : Service() {
         ecgTimeout?.cancel()
         commands.removeCallbacksAndMessages(null)
         runCatching { tb.sw.vario.VarioState.audio.release() }
+        bleActive = false
+        androidBridge.release(OWNER_BLE)
         bridge.disconnect()
         gatt.stop()
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
@@ -195,7 +202,7 @@ class SensorStreamService : Service() {
                 cancelEcg()
                 if (bridge.startEcgMeasurement()) {
                     ecgTimeout = scope.launch {
-                        delay(35_000)
+                        delay(30_000)
                         commands.post { cancelEcg(); pushStatus() }
                     }
                 }
@@ -210,16 +217,18 @@ class SensorStreamService : Service() {
     }
 
     private fun bleStart() {
-        if (bleActive || bridge.mode != SamsungSensorBridge.Mode.Connected) return
+        if (bleActive) return
         sessionId++
-        bridge.acquire(OWNER_BLE)
-        androidBridge.acquire(OWNER_BLE)
         bleActive = true
+        // The working Android sensors do not depend on Samsung's SDK policy.
+        androidBridge.acquire(OWNER_BLE)
+        bridge.acquire(OWNER_BLE)
         Log.i(TAG, "BLE central started streaming, session=$sessionId")
     }
 
     private fun bleStop() {
         bleActive = false
+        gatt.clearPendingData()
         bridge.release(OWNER_BLE)
         androidBridge.release(OWNER_BLE)
         Log.i(TAG, "BLE central stopped streaming")
@@ -254,7 +263,7 @@ class SensorStreamService : Service() {
 
     private fun startOnDemandFanout() {
         ondemandJob = scope.launch {
-            launch { bridge.ecgFlow.collectLatest { gatt.notifyEcg(it.toBytes()) } }
+            launch { bridge.ecgFlow.collect { gatt.notifyEcg(it.toBytes()) } }
             launch { bridge.biaFlow.collectLatest { gatt.notifyBia(it.toBytes()) } }
             launch { bridge.mfbiaFlow.collectLatest { gatt.notifyMfBia(it.toBytes()) } }
             launch { bridge.spo2Flow.collectLatest { gatt.notifySpO2(it.toBytes()) } }
@@ -276,9 +285,10 @@ class SensorStreamService : Service() {
         }
         val pkt = SensorProtocol.StatusPacket(
             sessionId = sessionId,
-            droppedPackets = bridge.droppedPackets.coerceAtMost(Short.MAX_VALUE.toInt()).toShort(),
+            droppedPackets = (bridge.droppedPackets + androidBridge.droppedPackets + gatt.notificationDrops)
+                .coerceAtMost(Short.MAX_VALUE.toInt()).toShort(),
             batteryPercent = battery,
-            streaming = bleActive && bridge.mode == SamsungSensorBridge.Mode.Connected,
+            streaming = bleActive,
             sampleRateHz = 25,
             activeMeasurement = active,
             pad2 = 0x44430000 or routingMask,

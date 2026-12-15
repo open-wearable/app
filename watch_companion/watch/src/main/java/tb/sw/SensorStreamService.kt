@@ -44,7 +44,9 @@ import kotlinx.coroutines.launch
  */
 class SensorStreamService : Service() {
 
-    private companion object {
+    companion object {
+        const val ACTION_DIAGNOSTIC = "tb.sw.DIAGNOSTIC"
+        const val EXTRA_COMMAND = "command"
         const val TAG = "SensorStreamService"
         const val CHANNEL_ID = "tbwatchsensors_stream"
         const val NOTIFICATION_ID = 42
@@ -73,6 +75,83 @@ class SensorStreamService : Service() {
     private var ecgTimeout: Job? = null
     private val commands = Handler(Looper.getMainLooper())
     @Volatile private var bleActive = false
+    @Volatile private var localActive = false
+    private var localTimeout: Job? = null
+    private var selectedMask = WatchDiagnostics.ALL
+    private var ppgMode = "RGB"
+    private val debugEnabled get() = WatchDiagnostics.state.value.enabled
+
+    private fun showOptions(message: String = "") {
+        WatchDiagnostics.options(selectedMask, ppgMode, localActive, bleActive, routingMask, message)
+    }
+
+    private fun localStop() {
+        localTimeout?.cancel()
+        localTimeout = null
+        if (localActive) {
+            localActive = false
+            bridge.release(OWNER_UI)
+            androidBridge.release(OWNER_UI)
+        }
+    }
+
+    private fun localStart() {
+        if (bleActive || localActive || WatchStats.state.value.activeMeasurement != "—") {
+            showOptions("Stop the active test first")
+            return
+        }
+        bridge.select(selectedMask, ppgMode)
+        localActive = true
+        androidBridge.acquire(OWNER_UI)
+        bridge.acquire(OWNER_UI)
+        localTimeout = scope.launch {
+            delay(180_000)
+            commands.post { localStop(); showOptions("Local test finished") }
+        }
+        showOptions("Local test: 180 s maximum")
+    }
+
+    private fun diagnosticCommand(command: String) {
+        if (!debugEnabled) return
+        when (command) {
+            "clear" -> WatchDiagnostics.clear()
+            "stop" -> {
+                localStop()
+                if (!bleActive) cancelEcg()
+                showOptions("Local test stopped")
+            }
+            "start" -> localStart()
+            "ecg" -> {
+                if (bleActive || localActive) showOptions("Stop continuous acquisition first")
+                else handleCommand(0x10.toByte())
+            }
+            "flush" -> bridge.flushContinuous()
+            "sdk" -> {
+                if (bleActive || localActive || WatchStats.state.value.activeMeasurement != "—")
+                    showOptions("Stop acquisition first")
+                else { bridge.disconnect(); bridge.connect(); showOptions("SDK reconnect requested") }
+            }
+            else -> {
+                if (bleActive || localActive || WatchStats.state.value.activeMeasurement != "—") {
+                    showOptions("Stop acquisition before selecting trackers")
+                    return
+                }
+                when (command) {
+                    "all" -> { selectedMask = WatchDiagnostics.ALL; ppgMode = "RGB" }
+                    "ppg" -> selectedMask = selectedMask xor WatchDiagnostics.PPG
+                    "hr" -> selectedMask = selectedMask xor WatchDiagnostics.HR
+                    "acc" -> selectedMask = selectedMask xor WatchDiagnostics.ACC
+                    "temp" -> selectedMask = selectedMask xor WatchDiagnostics.TEMP
+                    "rgb", "green", "red", "ir" -> {
+                        ppgMode = command.uppercase()
+                        selectedMask = selectedMask or WatchDiagnostics.PPG
+                    }
+                }
+                bridge.select(selectedMask, ppgMode)
+                showOptions("Selection updated")
+            }
+        }
+    }
     // Default DCES outputs: PPG, HR/IBI, ACC, GYRO. No GPS.
     @Volatile private var routingMask = 0x17
     private fun routed(bit: Int) = bleActive && (routingMask and (1 shl bit)) != 0
@@ -91,8 +170,11 @@ class SensorStreamService : Service() {
             acquire(24 * 60 * 60 * 1000L)
         }
 
+        WatchDiagnostics.init(this)
         bridge = SamsungSensorBridge(this)
         androidBridge = AndroidSensorBridge(this)
+        if (debugEnabled) WatchDiagnostics.capabilities(android = androidBridge.inventory())
+        showOptions()
         gatt = SensorGattServer(this).apply {
             commandListener = { cmd -> commands.post { handleCommand(cmd) }; Unit }
             disconnectListener = { commands.post { bleStop(); cancelEcg() }; Unit }
@@ -112,7 +194,7 @@ class SensorStreamService : Service() {
             while (true) {
                 delay(2_000)
                 commands.post {
-                    if (bleActive && !pm.isInteractive) bridge.flushContinuous()
+                    if ((bleActive || localActive) && !pm.isInteractive) bridge.flushContinuous()
                     pushStatus()
                 }
             }
@@ -138,6 +220,9 @@ class SensorStreamService : Service() {
                         batteryPct = battery,
                     )
                 }
+                if (debugEnabled) WatchDiagnostics.publish(
+                    "sdk=${WatchStats.state.value.samsungSdkState} adv=${WatchStats.state.value.gattAdvertising} subs=${WatchStats.state.value.gattSubscribers} bytes/s=${WatchStats.state.value.bytesPerSec} lost=$dropped"
+                )
                 // Update the notification text so the OS shows the current state.
                 val notifText = if (isStreaming) "Streaming" else "Idle"
                 runCatching { startForeground(NOTIFICATION_ID, buildNotification(notifText)) }
@@ -171,6 +256,9 @@ class SensorStreamService : Service() {
             startForeground(NOTIFICATION_ID,
                 buildNotification(if (bridge.isStreaming) "Streaming" else "Idle"), type)
         }
+        if (intent?.action == ACTION_DIAGNOSTIC) {
+            intent.getStringExtra(EXTRA_COMMAND)?.let { diagnosticCommand(it) }
+        }
         return START_STICKY
     }
 
@@ -179,10 +267,12 @@ class SensorStreamService : Service() {
         continuousJob?.cancel()
         ondemandJob?.cancel()
         ecgTimeout?.cancel()
+        localTimeout?.cancel()
         commands.removeCallbacksAndMessages(null)
         runCatching { tb.sw.vario.VarioState.audio.release() }
         bleActive = false
         androidBridge.release(OWNER_BLE)
+        androidBridge.release(OWNER_UI)
         bridge.disconnect()
         gatt.stop()
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
@@ -200,6 +290,8 @@ class SensorStreamService : Service() {
             0x02 -> bleStop()
             0x10 -> {
                 cancelEcg()
+                // Explicit ECG measurement; stop local continuous tests.
+                localStop()
                 if (bridge.startEcgMeasurement()) {
                     ecgTimeout = scope.launch {
                         delay(30_000)
@@ -213,16 +305,22 @@ class SensorStreamService : Service() {
             in 0x40..0x47 -> routingMask = routingMask and (1 shl (value - 0x40)).inv()
             else -> Log.d(TAG, "Unsupported research command $value")
         }
+        showOptions()
         pushStatus()
     }
 
     private fun bleStart() {
         if (bleActive) return
+        localStop()
+        cancelEcg()
+        bridge.select(selectedMask, "RGB") // PC protocol always requires three PPG channels.
+        ppgMode = "RGB"
         sessionId++
         bleActive = true
         // The working Android sensors do not depend on Samsung's SDK policy.
         androidBridge.acquire(OWNER_BLE)
         bridge.acquire(OWNER_BLE)
+        showOptions("PC acquisition")
         Log.i(TAG, "BLE central started streaming, session=$sessionId")
     }
 
@@ -231,6 +329,7 @@ class SensorStreamService : Service() {
         gatt.clearPendingData()
         bridge.release(OWNER_BLE)
         androidBridge.release(OWNER_BLE)
+        showOptions()
         Log.i(TAG, "BLE central stopped streaming")
     }
 

@@ -68,6 +68,20 @@ class SamsungSensorBridge(private val context: Context) {
     private var tempTracker: HealthTracker? = null
     private var edaTracker: HealthTracker? = null
     @Volatile private var continuousStarted: Boolean = false
+    private var selectedMask = WatchDiagnostics.ALL
+    private var ppgSelection = setOf(PpgType.GREEN, PpgType.RED, PpgType.IR)
+
+    // Called on the service's main thread while no acquisition is running.
+    fun select(mask: Int, mode: String) = synchronized(ownersLock) {
+        check(owners.isEmpty()) { "Stop acquisition before changing trackers" }
+        selectedMask = mask and WatchDiagnostics.ALL
+        ppgSelection = when (mode) {
+            "GREEN" -> setOf(PpgType.GREEN)
+            "RED" -> setOf(PpgType.RED)
+            "IR" -> setOf(PpgType.IR)
+            else -> setOf(PpgType.GREEN, PpgType.RED, PpgType.IR)
+        }
+    }
 
     /**
      * Reference counting for the continuous trackers. Multiple owners can
@@ -127,6 +141,7 @@ class SamsungSensorBridge(private val context: Context) {
                     trackingService?.getTrackingCapability()?.getSupportHealthTrackerTypes()?.toSet()
                 }.onFailure { Log.e(TAG, "Capability query failed", it) }.getOrNull()
                 Log.i(TAG, "Supported trackers: $supportedTypes")
+                WatchDiagnostics.capabilities(samsung = supportedTypes?.joinToString(", ") ?: "Query failed")
                 WatchStats.update { copy(samsungSdkState = "Connected", trackerIssue = "") }
                 // A START command may arrive before the asynchronous SDK callback.
                 if (owners.isNotEmpty()) startContinuousInternal()
@@ -146,6 +161,7 @@ class SamsungSensorBridge(private val context: Context) {
         override fun onConnectionFailed(e: HealthTrackerException) {
             Log.e(TAG, "Health Tracking Service connection failed: ${e.errorCode} ${e.message}")
             mode = Mode.Disconnected
+            WatchDiagnostics.capabilities(samsung = "Connection error ${e.errorCode}: ${e.message}")
             WatchStats.update { copy(samsungSdkState = "SDK error ${e.errorCode}") }
         }
     }
@@ -229,23 +245,23 @@ class SamsungSensorBridge(private val context: Context) {
         if (mode != Mode.Connected) return
 
         WatchStats.update { copy(trackerIssue = "") }
-        ppgTracker = attachContinuous(
+        ppgTracker = if (selectedMask and WatchDiagnostics.PPG != 0) attachContinuous(
             service, HealthTrackerType.PPG_CONTINUOUS,
-            ppgArg = setOf(PpgType.GREEN, PpgType.RED, PpgType.IR),
+            ppgArg = ppgSelection,
             onData = { onPpg(it) }, name = "PPG",
-        )
-        hrTracker = attachContinuous(
+        ) else null
+        hrTracker = if (selectedMask and WatchDiagnostics.HR != 0) attachContinuous(
             service, HealthTrackerType.HEART_RATE_CONTINUOUS,
             onData = { onHr(it) }, name = "HR",
-        )
-        accTracker = attachContinuous(
+        ) else null
+        accTracker = if (selectedMask and WatchDiagnostics.ACC != 0) attachContinuous(
             service, HealthTrackerType.ACCELEROMETER_CONTINUOUS,
             onData = { onAcc(it) }, name = "ACC",
-        )
-        tempTracker = attachContinuous(
+        ) else null
+        tempTracker = if (selectedMask and WatchDiagnostics.TEMP != 0) attachContinuous(
             service, HealthTrackerType.SKIN_TEMPERATURE_CONTINUOUS,
             onData = { onTemp(it) }, name = "TEMP",
-        )
+        ) else null
         // EDA is outside the DCES profile and may not exist on Watch5.
 
         continuousStarted = listOf(ppgTracker, hrTracker, accTracker, tempTracker).any { it != null }
@@ -271,6 +287,7 @@ class SamsungSensorBridge(private val context: Context) {
         accTracker = null; tempTracker = null
         edaTracker = null
         continuousStarted = false
+        listOf("PPG", "HR", "ACC", "TEMP").forEach { WatchDiagnostics.lifecycle(it, "Stopped") }
         Log.i(TAG, "Continuous trackers stopped")
     }
 
@@ -288,8 +305,10 @@ class SamsungSensorBridge(private val context: Context) {
         onData: (DataPoint) -> Unit,
         name: String,
     ): HealthTracker? {
+        WatchDiagnostics.lifecycle(name, "Starting")
         if (supportedTypes?.contains(type) == false) {
             reportTrackerIssue(name, "Not supported by watch")
+            WatchDiagnostics.lifecycle(name, "Unsupported", type.toString())
             return null
         }
         return runCatching {
@@ -305,6 +324,7 @@ class SamsungSensorBridge(private val context: Context) {
                     }
                     for (dp in list) {
                         runCatching { onData(dp) }.onFailure {
+                            WatchDiagnostics.reject(name, "Decode exception")
                             reportTrackerIssue(name, "Decode error: ${it.message}")
                         }
                     }
@@ -314,6 +334,7 @@ class SamsungSensorBridge(private val context: Context) {
                     reportTrackerIssue(name, error.toString())
                 }
             })
+            WatchDiagnostics.lifecycle(name, "Registered")
             tracker
         }.onFailure {
             reportTrackerIssue(name, it.message ?: "Tracker unavailable")
@@ -323,6 +344,7 @@ class SamsungSensorBridge(private val context: Context) {
     private fun reportTrackerIssue(name: String, message: String) {
         val issue = "$name: $message"
         Log.w(TAG, issue)
+        WatchDiagnostics.lifecycle(name, "Error", message)
         WatchStats.update { copy(trackerIssue = issue) }
     }
 
@@ -412,6 +434,7 @@ class SamsungSensorBridge(private val context: Context) {
     fun cancelOnDemand() {
         stopAllOnDemand()
         WatchStats.update { copy(activeMeasurement = "—") }
+        listOf("ECG", "BIA", "MFBIA", "SpO2", "SWEAT").forEach { WatchDiagnostics.lifecycle(it, "Stopped") }
         Log.i(TAG, "On-demand measurements cancelled")
     }
 
@@ -433,54 +456,87 @@ class SamsungSensorBridge(private val context: Context) {
 
     private fun onPpg(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
-        val green = dp.getValue(ValueKey.PpgSet.PPG_GREEN) ?: return
-        val red = dp.getValue(ValueKey.PpgSet.PPG_RED) ?: return
-        val ir = dp.getValue(ValueKey.PpgSet.PPG_IR) ?: return
-        // Samsung uses negative status values to signal invalid samples.
-        if (listOf(dp.getValue(ValueKey.PpgSet.GREEN_STATUS),
-                dp.getValue(ValueKey.PpgSet.RED_STATUS),
-                dp.getValue(ValueKey.PpgSet.IR_STATUS)).any { it != null && it < 0 }) return
-        if (ppgCh.trySend(PpgPacket(ts, green, red, ir, 0)).isSuccess) {
-            WatchStats.onPpgSample(green, red, ir)
-        } else droppedPackets++
+        val green = dp.getValue(ValueKey.PpgSet.PPG_GREEN)
+        val red = dp.getValue(ValueKey.PpgSet.PPG_RED)
+        val ir = dp.getValue(ValueKey.PpgSet.PPG_IR)
+        val gs = dp.getValue(ValueKey.PpgSet.GREEN_STATUS)
+        val rs = dp.getValue(ValueKey.PpgSet.RED_STATUS)
+        val ins = dp.getValue(ValueKey.PpgSet.IR_STATUS)
+        WatchDiagnostics.raw("PPG", "t=${dp.timestamp} G=$green ($gs) R=$red ($rs) IR=$ir ($ins)",
+            "G" to green, "R" to red, "IR" to ir)
+        // The current PC protocol requires all three channels. Single-LED
+        // tests are local only; do not fill absent channels with zeros.
+        if (green == null || red == null || ir == null) {
+            WatchDiagnostics.reject("PPG", "Missing channel (local raw available)")
+            return
+        }
+        if (listOf(gs, rs, ins).any { it != null && it < 0 }) {
+            WatchDiagnostics.reject("PPG", "Negative status")
+            return
+        }
+        val ok = ppgCh.trySend(PpgPacket(ts, green, red, ir, 0)).isSuccess
+        WatchDiagnostics.queued("PPG", ok)
+        if (ok) WatchStats.onPpgSample(green, red, ir) else droppedPackets++
     }
 
     private fun onHr(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
         val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
         val hrStatus = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
-        val bpm = (if (hr != null && hr > 0 && (hrStatus == null || hrStatus == 1)) hr else 0).toShort()
         val intervals = dp.getValue(ValueKey.HeartRateSet.IBI_LIST).orEmpty()
         val statuses = dp.getValue(ValueKey.HeartRateSet.IBI_STATUS_LIST).orEmpty()
+        WatchDiagnostics.raw("HR", "t=${dp.timestamp} bpm=$hr status=$hrStatus IBI=$intervals IBI_STATUS=$statuses",
+            "BPM" to hr)
+        val bpm = (if (hr != null && hr > 0 && (hrStatus == null || hrStatus == 1)) hr else 0).toShort()
         val ibi = intervals.zip(statuses).firstOrNull { (v, s) -> v > 0 && s == 0 }?.first?.toShort() ?: 0.toShort()
-        if (bpm <= 0 && ibi <= 0) return
-        if (hrCh.trySend(HrPacket(ts, bpm, ibi)).isSuccess) {
-            WatchStats.onHrSample(bpm.toInt(), ibi.toInt())
-        } else droppedPackets++
+        if (bpm <= 0 && ibi <= 0) {
+            WatchDiagnostics.reject("HR", "No valid HR or IBI")
+            return
+        }
+        val ok = hrCh.trySend(HrPacket(ts, bpm, ibi)).isSuccess
+        WatchDiagnostics.queued("HR", ok)
+        if (ok) WatchStats.onHrSample(bpm.toInt(), ibi.toInt()) else droppedPackets++
     }
 
     private fun onAcc(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
-        // Galaxy Watch reports raw counts; SDK doc says 1 g ~= 4096 counts.
-        val rawX = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X) ?: return).toFloat()
-        val rawY = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y) ?: return).toFloat()
-        val rawZ = (dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z) ?: return).toFloat()
+        val rawX = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X)
+        val rawY = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y)
+        val rawZ = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z)
+        WatchDiagnostics.raw("ACC", "t=${dp.timestamp} X=$rawX Y=$rawY Z=$rawZ", "X" to rawX, "Y" to rawY, "Z" to rawZ)
+        if (rawX == null || rawY == null || rawZ == null) {
+            WatchDiagnostics.reject("ACC", "Missing axis")
+            return
+        }
         val k = 9.80665f / 4096f
-        val x = rawX * k; val y = rawY * k; val z = rawZ * k
-        if (accCh.trySend(AccPacket(ts, x, y, z)).isSuccess) {
-            WatchStats.onAccSample(x, y, z)
-        } else droppedPackets++
+        val x = rawX.toFloat() * k; val y = rawY.toFloat() * k; val z = rawZ.toFloat() * k
+        val ok = accCh.trySend(AccPacket(ts, x, y, z)).isSuccess
+        WatchDiagnostics.queued("ACC", ok)
+        if (ok) WatchStats.onAccSample(x, y, z) else droppedPackets++
     }
 
     private fun onTemp(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
-        val skin = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE) ?: return
-        val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE) ?: return
+        val skin = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE)
+        val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE)
         val status = dp.getValue(ValueKey.SkinTemperatureSet.STATUS)
-        if (status != null && status != 0) return
-        if (tempCh.trySend(TempPacket(ts, skin, ambient)).isSuccess) {
-            WatchStats.onTempSample(skin, ambient)
-        } else droppedPackets++
+        WatchDiagnostics.raw("TEMP", "t=${dp.timestamp} skin=$skin ambient=$ambient status=$status",
+            "Skin" to skin, "Ambient" to ambient)
+        if (skin == null || ambient == null) {
+            WatchDiagnostics.reject("TEMP", "Missing temperature")
+            return
+        }
+        if (status != null && status != 0) {
+            WatchDiagnostics.reject("TEMP", "Nonzero status")
+            return
+        }
+        if (!skin.isFinite() || !ambient.isFinite()) {
+            WatchDiagnostics.reject("TEMP", "Nonfinite temperature")
+            return
+        }
+        val ok = tempCh.trySend(TempPacket(ts, skin, ambient)).isSuccess
+        WatchDiagnostics.queued("TEMP", ok)
+        if (ok) WatchStats.onTempSample(skin, ambient) else droppedPackets++
     }
 
     private fun onEda(dp: DataPoint) {
@@ -494,16 +550,25 @@ class SamsungSensorBridge(private val context: Context) {
 
     private fun onEcg(dp: DataPoint) {
         val ts = dp.timestamp.toInt()
-        val mv = dp.getValue(ValueKey.EcgSet.ECG_MV) ?: return
-        val mn = dp.getValue(ValueKey.EcgSet.MIN_THRESHOLD_MV) ?: 0f
-        val mx = dp.getValue(ValueKey.EcgSet.MAX_THRESHOLD_MV) ?: 0f
-        val lead = dp.getValue(ValueKey.EcgSet.LEAD_OFF)?.also { ecgLeadOff = it }
-            ?: ecgLeadOff ?: return
-        val seq = dp.getValue(ValueKey.EcgSet.SEQUENCE) ?: 0
-        val ppgGreen = dp.getValue(ValueKey.EcgSet.PPG_GREEN) ?: 0
-        if (ecgCh.trySend(EcgPacket(ts, mv, mn, mx, lead, seq, ppgGreen)).isSuccess) {
-            WatchStats.onEcgSample(mv, lead != 0)
-        } else droppedPackets++
+        val mv = dp.getValue(ValueKey.EcgSet.ECG_MV)
+        val minValue = dp.getValue(ValueKey.EcgSet.MIN_THRESHOLD_MV)
+        val maxValue = dp.getValue(ValueKey.EcgSet.MAX_THRESHOLD_MV)
+        val rawLead = dp.getValue(ValueKey.EcgSet.LEAD_OFF)
+        val lead = rawLead?.also { ecgLeadOff = it } ?: ecgLeadOff
+        val rawSeq = dp.getValue(ValueKey.EcgSet.SEQUENCE)
+        val rawPpg = dp.getValue(ValueKey.EcgSet.PPG_GREEN)
+        WatchDiagnostics.raw("ECG", "t=${dp.timestamp} mV=$mv lead=$rawLead effectiveLead=$lead min=$minValue max=$maxValue seq=$rawSeq PPG=$rawPpg", "mV" to mv)
+        if (mv == null || lead == null) {
+            WatchDiagnostics.reject("ECG", "Missing waveform or lead status")
+            return
+        }
+        if (lead != 0 || !mv.isFinite()) {
+            WatchDiagnostics.reject("ECG", "Lead off or invalid waveform")
+            return
+        }
+        val ok = ecgCh.trySend(EcgPacket(ts, mv, minValue ?: 0f, maxValue ?: 0f, lead, rawSeq ?: 0, rawPpg ?: 0)).isSuccess
+        WatchDiagnostics.queued("ECG", ok)
+        if (ok) WatchStats.onEcgSample(mv, false) else droppedPackets++
     }
 
     private fun onBia(dp: DataPoint) {

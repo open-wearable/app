@@ -9,6 +9,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,6 +35,7 @@ import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
 import tb.sw.SensorStreamService
 import tb.sw.WatchStats
+import tb.sw.WatchDiagnostics
 
 /** Acquisition is controlled by the PC, not by opening or closing this dashboard. */
 class MainActivity : ComponentActivity() {
@@ -42,7 +48,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { Dashboard() }
+        setContent { Dashboard(::diagnosticCommand) }
         val missing = missingPermissions()
         if (missing.isEmpty()) startStreamService()
         else permissionLauncher.launch(missing.toTypedArray())
@@ -61,6 +67,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun diagnosticCommand(command: String) {
+        if (missingPermissions().isNotEmpty()) {
+            permissionLauncher.launch(missingPermissions().toTypedArray())
+            return
+        }
+        val intent = Intent(this, SensorStreamService::class.java)
+            .setAction(SensorStreamService.ACTION_DIAGNOSTIC)
+            .putExtra(SensorStreamService.EXTRA_COMMAND, command)
+        ContextCompat.startForegroundService(this, intent)
+    }
+
     private fun startStreamService() {
         val intent = Intent(this, SensorStreamService::class.java)
         ContextCompat.startForegroundService(this, intent)
@@ -68,8 +85,9 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Dashboard() {
+private fun Dashboard(command: (String) -> Unit) {
     val s by WatchStats.state.collectAsState()
+    val d by WatchDiagnostics.state.collectAsState()
     MaterialTheme {
         Column(
             modifier = Modifier.fillMaxSize().background(Color.Black)
@@ -105,8 +123,69 @@ private fun Dashboard() {
             if (s.activeMeasurement != "—") {
                 Text(s.activeMeasurement, fontSize = 14.sp, color = Color.White)
             }
+            if (d.enabled) {
+                Spacer(Modifier.height(8.dp))
+                Text("Diagnostics 0.1.2", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text(if (d.local) "LOCAL TEST" else if (d.pc) "PC STREAM" else "Idle",
+                    fontSize = 14.sp, color = Color(0xFF66BB6A))
+                if (d.message.isNotEmpty()) DebugText(d.message)
+                DebugText("Select Samsung trackers before Start or PC group On.")
+                DebugButton("All trackers") { command("all") }
+                listOf("PPG" to WatchDiagnostics.PPG, "HR / IBI" to WatchDiagnostics.HR,
+                    "ACC" to WatchDiagnostics.ACC, "TEMP" to WatchDiagnostics.TEMP).forEach { (name, bit) ->
+                    DebugButton("$name: " + if (d.mask and bit != 0) "ON" else "OFF") {
+                        command(when (bit) {
+                            WatchDiagnostics.PPG -> "ppg"
+                            WatchDiagnostics.HR -> "hr"
+                            WatchDiagnostics.ACC -> "acc"
+                            else -> "temp"
+                        })
+                    }
+                }
+                DebugText("PPG LEDs: ${d.ppgMode} (single LED: local only)")
+                listOf("RGB", "GREEN", "RED", "IR").forEach { mode ->
+                    DebugButton(mode) { command(mode.lowercase()) }
+                }
+                DebugButton("Start local (3 min)") { command("start") }
+                DebugButton("Stop local / ECG") { command("stop") }
+                DebugButton("ECG (30 s)") { command("ecg") }
+                DebugButton("Flush Samsung") { command("flush") }
+                DebugButton("Reconnect Samsung") { command("sdk") }
+                DebugButton("Clear report / counts") { command("clear") }
+                DebugText("RX = raw samples; queued ≠ BLE delivered. Δ = raw max-min since clear.")
+                d.trackers.forEach { (name, t) ->
+                    if (name in listOf("PPG","HR","ACC","TEMP","ECG","GYRO","MAG","BARO","LIGHT")) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("$name · ${t.state}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        DebugText("RX ${t.received} / Q ${t.queued}\nReject ${t.rejected} / Drop ${t.dropped}")
+                        DebugText("Age: ${t.lastAgeSeconds?.let { "${it}s" } ?: "—"}")
+                        DebugText(t.lastRaw)
+                        DebugText(t.ranges)
+                        if (t.reasons != "—") DebugText(t.reasons)
+                        if (t.error.isNotEmpty()) DebugText(t.error)
+                    }
+                }
+                Text("Supported Samsung trackers", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                DebugText(d.sdkTypes)
+                Text("Android sensor inventory", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                DebugText(d.androidTypes)
+                DebugText("Report: ${WatchDiagnostics.REPORT}")
+                if (d.reportIssue.isNotEmpty()) DebugText(d.reportIssue)
+            }
         }
     }
 }
 
 private fun rate(value: Float): String = if (value > 0f) "${value.toInt()} Hz" else "—"
+
+@Composable
+private fun DebugText(value: String) {
+    Text(value, fontSize = 12.sp, color = Color.LightGray, textAlign = TextAlign.Center)
+}
+
+@Composable
+private fun DebugButton(label: String, action: () -> Unit) {
+    Text(label, fontSize = 14.sp, color = Color.White, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().background(Color(0xFF263746), RoundedCornerShape(18.dp))
+            .clickable(onClick = action).padding(vertical = 10.dp, horizontal = 4.dp))
+}

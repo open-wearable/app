@@ -65,13 +65,19 @@ class AndroidSensorBridge(context: Context) {
             when (event.sensor.type) {
                 Sensor.TYPE_GYROSCOPE -> {
                     val pkt = GyroPacket(ts, event.values[0], event.values[1], event.values[2])
-                    if (gyroCh.trySend(pkt).isSuccess) {
+                    WatchDiagnostics.raw("GYRO", "t=$ts X=${pkt.x} Y=${pkt.y} Z=${pkt.z}", "X" to pkt.x, "Y" to pkt.y, "Z" to pkt.z)
+                    val ok = gyroCh.trySend(pkt).isSuccess
+                    WatchDiagnostics.queued("GYRO", ok)
+                    if (ok) {
                         WatchStats.onGyroSample(pkt.x, pkt.y, pkt.z)
                     } else droppedPackets++
                 }
                 Sensor.TYPE_MAGNETIC_FIELD -> {
                     val pkt = MagnetometerPacket(ts, event.values[0], event.values[1], event.values[2])
-                    if (magCh.trySend(pkt).isSuccess) {
+                    WatchDiagnostics.raw("MAG", "t=$ts X=${pkt.x} Y=${pkt.y} Z=${pkt.z}", "X" to pkt.x, "Y" to pkt.y, "Z" to pkt.z)
+                    val ok = magCh.trySend(pkt).isSuccess
+                    WatchDiagnostics.queued("MAG", ok)
+                    if (ok) {
                         WatchStats.onMagSample(pkt.x, pkt.y, pkt.z)
                     } else droppedPackets++
                 }
@@ -81,14 +87,20 @@ class AndroidSensorBridge(context: Context) {
                     val altitudeM = SensorManager.getAltitude(
                         SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hpa)
                     val pkt = BarometerPacket(ts, hpa, altitudeM)
-                    if (baroCh.trySend(pkt).isSuccess) {
+                    WatchDiagnostics.raw("BARO", "t=$ts hPa=$hpa altitude=$altitudeM", "hPa" to hpa, "altitude" to altitudeM)
+                    val ok = baroCh.trySend(pkt).isSuccess
+                    WatchDiagnostics.queued("BARO", ok)
+                    if (ok) {
                         WatchStats.onBaroSample(hpa, altitudeM)
                     } else droppedPackets++
                 }
                 Sensor.TYPE_LIGHT -> {
                     val lux = event.values[0]
                     val pkt = LightPacket(ts, lux)
-                    if (lightCh.trySend(pkt).isSuccess) {
+                    WatchDiagnostics.raw("LIGHT", "t=$ts lux=$lux", "lux" to lux)
+                    val ok = lightCh.trySend(pkt).isSuccess
+                    WatchDiagnostics.queued("LIGHT", ok)
+                    if (ok) {
                         WatchStats.onLightSample(lux)
                     } else droppedPackets++
                 }
@@ -113,9 +125,15 @@ class AndroidSensorBridge(context: Context) {
         }
     }
 
+    fun inventory() = sensorManager.getSensorList(Sensor.TYPE_ALL).joinToString(", ") { "${it.stringType} (${it.name})" }
+
     private fun startSensors() {
-        listOfNotNull(gyro, mag, baro, light).forEach {
-            sensorManager.registerListener(listener, it, SAMPLING_DELAY)
+        listOf("GYRO" to gyro, "MAG" to mag, "BARO" to baro, "LIGHT" to light).forEach { (name, sensor) ->
+            if (sensor == null) WatchDiagnostics.lifecycle(name, "Unsupported")
+            else {
+                val registered = sensorManager.registerListener(listener, sensor, SAMPLING_DELAY)
+                WatchDiagnostics.lifecycle(name, if (registered) "Registered" else "Error")
+            }
         }
         Log.i(TAG, "Standard sensors started " +
             "(gyro=${gyro != null}, mag=${mag != null}, baro=${baro != null}, light=${light != null})")
@@ -123,6 +141,7 @@ class AndroidSensorBridge(context: Context) {
 
     private fun stopSensors() {
         sensorManager.unregisterListener(listener)
+        listOf("GYRO", "MAG", "BARO", "LIGHT").forEach { WatchDiagnostics.lifecycle(it, "Stopped") }
         Log.i(TAG, "Standard sensors stopped")
     }
 }

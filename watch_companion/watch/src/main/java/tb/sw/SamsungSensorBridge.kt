@@ -96,6 +96,8 @@ class SamsungSensorBridge(private val context: Context) {
 
     // On-demand trackers (active only during a measurement window)
     private var ecgTracker: HealthTracker? = null
+    private var probeTracker: HealthTracker? = null
+    private var probeName: String? = null
     private var ecgLeadOff: Int? = null
     private var biaTracker: HealthTracker? = null
     private var mfbiaTracker: HealthTracker? = null
@@ -355,6 +357,41 @@ class SamsungSensorBridge(private val context: Context) {
         name: String,
     ): HealthTracker? = attachContinuous(service, type, null, onData, name)
 
+    // Local, time-limited alternatives exposed by Samsung since SDK 1.3.
+    // These are diagnostic-only; the current PC wire format stays unchanged.
+    fun startProbe(name: String): Boolean {
+        if (mode != Mode.Connected) return false
+        val service = trackingService ?: return false
+        val type = when (name) {
+            "PPG_ON_DEMAND" -> HealthTrackerType.PPG_ON_DEMAND
+            "TEMP_ON_DEMAND" -> HealthTrackerType.SKIN_TEMPERATURE_ON_DEMAND
+            "SpO2" -> HealthTrackerType.SPO2_ON_DEMAND
+            else -> return false
+        }
+        stopAllOnDemand()
+        probeName = name
+        probeTracker = attachContinuous(service, type,
+            ppgArg = if (name == "PPG_ON_DEMAND") ppgSelection else null,
+            onData = { dp ->
+                when (name) {
+                    "PPG_ON_DEMAND" -> readPpg(dp, name, localOnly = true)
+                    "TEMP_ON_DEMAND" -> readTemp(dp, name, localOnly = true)
+                    "SpO2" -> {
+                        val oxygen = dp.getValue(ValueKey.SpO2Set.SPO2)
+                        val hr = dp.getValue(ValueKey.SpO2Set.HEART_RATE)
+                        val status = dp.getValue(ValueKey.SpO2Set.STATUS)
+                        val accuracy = dp.getValue(ValueKey.SpO2Set.ACCURACY_FLAG)
+                        WatchDiagnostics.raw(name, "t=${dp.timestamp} SpO2=$oxygen HR=$hr status=$status accuracy=$accuracy",
+                            "SpO2" to oxygen, "HR" to hr)
+                        WatchDiagnostics.status(name, "status", status)
+                    }
+                }
+            }, name = name)
+        if (probeTracker == null) { probeName = null; return false }
+        WatchStats.update { copy(activeMeasurement = name) }
+        return true
+    }
+
     fun startEcgMeasurement(): Boolean {
         if (mode != Mode.Connected) return false
         val service = trackingService ?: return false
@@ -439,6 +476,9 @@ class SamsungSensorBridge(private val context: Context) {
     }
 
     private fun stopAllOnDemand() {
+        stopOnDemand(probeTracker); probeTracker = null
+        probeName?.let { WatchDiagnostics.lifecycle(it, "Stopped") }
+        probeName = null
         stopOnDemand(ecgTracker); ecgTracker = null
         stopOnDemand(biaTracker); biaTracker = null
         stopOnDemand(mfbiaTracker); mfbiaTracker = null
@@ -454,16 +494,23 @@ class SamsungSensorBridge(private val context: Context) {
 
     private fun nowTs(): Int = SystemClock.elapsedRealtime().toInt()
 
-    private fun onPpg(dp: DataPoint) {
+    private fun onPpg(dp: DataPoint) = readPpg(dp, "PPG", localOnly = false)
+
+    private fun readPpg(dp: DataPoint, name: String, localOnly: Boolean) {
         val ts = dp.timestamp.toInt()
-        val green = dp.getValue(ValueKey.PpgSet.PPG_GREEN)
-        val red = dp.getValue(ValueKey.PpgSet.PPG_RED)
-        val ir = dp.getValue(ValueKey.PpgSet.PPG_IR)
-        val gs = dp.getValue(ValueKey.PpgSet.GREEN_STATUS)
-        val rs = dp.getValue(ValueKey.PpgSet.RED_STATUS)
-        val ins = dp.getValue(ValueKey.PpgSet.IR_STATUS)
-        WatchDiagnostics.raw("PPG", "t=${dp.timestamp} G=$green ($gs) R=$red ($rs) IR=$ir ($ins)",
+        // Only ask for keys whose LED was actually requested.
+        val green = if (PpgType.GREEN in ppgSelection) dp.getValue(ValueKey.PpgSet.PPG_GREEN) else null
+        val red = if (PpgType.RED in ppgSelection) dp.getValue(ValueKey.PpgSet.PPG_RED) else null
+        val ir = if (PpgType.IR in ppgSelection) dp.getValue(ValueKey.PpgSet.PPG_IR) else null
+        val gs = if (PpgType.GREEN in ppgSelection) dp.getValue(ValueKey.PpgSet.GREEN_STATUS) else null
+        val rs = if (PpgType.RED in ppgSelection) dp.getValue(ValueKey.PpgSet.RED_STATUS) else null
+        val ins = if (PpgType.IR in ppgSelection) dp.getValue(ValueKey.PpgSet.IR_STATUS) else null
+        WatchDiagnostics.raw(name, "t=${dp.timestamp} G=$green ($gs) R=$red ($rs) IR=$ir ($ins)",
             "G" to green, "R" to red, "IR" to ir)
+        WatchDiagnostics.status(name, "G", gs)
+        WatchDiagnostics.status(name, "R", rs)
+        WatchDiagnostics.status(name, "IR", ins)
+        if (localOnly || ppgSelection.size != 3) return
         // The current PC protocol requires all three channels. Single-LED
         // tests are local only; do not fill absent channels with zeros.
         if (green == null || red == null || ir == null) {
@@ -487,6 +534,8 @@ class SamsungSensorBridge(private val context: Context) {
         val statuses = dp.getValue(ValueKey.HeartRateSet.IBI_STATUS_LIST).orEmpty()
         WatchDiagnostics.raw("HR", "t=${dp.timestamp} bpm=$hr status=$hrStatus IBI=$intervals IBI_STATUS=$statuses",
             "BPM" to hr)
+        WatchDiagnostics.status("HR", "HR", hrStatus)
+        statuses.forEach { WatchDiagnostics.status("HR", "IBI", it) }
         val bpm = (if (hr != null && hr > 0 && (hrStatus == null || hrStatus == 1)) hr else 0).toShort()
         val ibi = intervals.zip(statuses).firstOrNull { (v, s) -> v > 0 && s == 0 }?.first?.toShort() ?: 0.toShort()
         if (bpm <= 0 && ibi <= 0) {
@@ -503,7 +552,9 @@ class SamsungSensorBridge(private val context: Context) {
         val rawX = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X)
         val rawY = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y)
         val rawZ = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z)
-        WatchDiagnostics.raw("ACC", "t=${dp.timestamp} X=$rawX Y=$rawY Z=$rawZ", "X" to rawX, "Y" to rawY, "Z" to rawZ)
+        val status = dp.getValue(ValueKey.AccelerometerSet.STATUS)
+        WatchDiagnostics.raw("ACC", "t=${dp.timestamp} X=$rawX Y=$rawY Z=$rawZ status=$status", "X" to rawX, "Y" to rawY, "Z" to rawZ)
+        WatchDiagnostics.status("ACC", "status", status)
         if (rawX == null || rawY == null || rawZ == null) {
             WatchDiagnostics.reject("ACC", "Missing axis")
             return
@@ -515,13 +566,17 @@ class SamsungSensorBridge(private val context: Context) {
         if (ok) WatchStats.onAccSample(x, y, z) else droppedPackets++
     }
 
-    private fun onTemp(dp: DataPoint) {
+    private fun onTemp(dp: DataPoint) = readTemp(dp, "TEMP", localOnly = false)
+
+    private fun readTemp(dp: DataPoint, name: String, localOnly: Boolean) {
         val ts = dp.timestamp.toInt()
         val skin = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE)
         val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE)
         val status = dp.getValue(ValueKey.SkinTemperatureSet.STATUS)
-        WatchDiagnostics.raw("TEMP", "t=${dp.timestamp} skin=$skin ambient=$ambient status=$status",
+        WatchDiagnostics.raw(name, "t=${dp.timestamp} skin=$skin ambient=$ambient status=$status",
             "Skin" to skin, "Ambient" to ambient)
+        WatchDiagnostics.status(name, "status", status)
+        if (localOnly) return
         if (skin == null || ambient == null) {
             WatchDiagnostics.reject("TEMP", "Missing temperature")
             return
@@ -558,6 +613,7 @@ class SamsungSensorBridge(private val context: Context) {
         val rawSeq = dp.getValue(ValueKey.EcgSet.SEQUENCE)
         val rawPpg = dp.getValue(ValueKey.EcgSet.PPG_GREEN)
         WatchDiagnostics.raw("ECG", "t=${dp.timestamp} mV=$mv lead=$rawLead effectiveLead=$lead min=$minValue max=$maxValue seq=$rawSeq PPG=$rawPpg", "mV" to mv)
+        WatchDiagnostics.status("ECG", "lead", rawLead)
         if (mv == null || lead == null) {
             WatchDiagnostics.reject("ECG", "Missing waveform or lead status")
             return

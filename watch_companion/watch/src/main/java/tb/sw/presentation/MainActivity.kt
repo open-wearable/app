@@ -23,6 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -88,15 +91,20 @@ class MainActivity : ComponentActivity() {
 private fun Dashboard(command: (String) -> Unit) {
     val s by WatchStats.state.collectAsState()
     val d by WatchDiagnostics.state.collectAsState()
+    var page by remember { mutableStateOf("Home") }
+    val scroll = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(page) { scroll.scrollTo(0) }
     MaterialTheme {
         Column(
             modifier = Modifier.fillMaxSize().background(Color.Black)
-                .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 22.dp),
+                .verticalScroll(scroll).padding(horizontal = 24.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Text("OpenWearables", fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 color = Color.White, textAlign = TextAlign.Center)
+            if (page != "Home") DebugButton("← Home") { page = "Home" }
+            if (page == "Home") {
             Text(
                 if (s.gattConnections > 0) "PC connected" else
                     if (s.gattAdvertising) "Ready to connect" else "BLE starting",
@@ -123,9 +131,15 @@ private fun Dashboard(command: (String) -> Unit) {
             if (s.activeMeasurement != "—") {
                 Text(s.activeMeasurement, fontSize = 14.sp, color = Color.White)
             }
+            }
             if (d.enabled) {
-                Spacer(Modifier.height(8.dp))
-                Text("Diagnostics 0.1.2", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                if (page == "Home") {
+                    DebugText("Diagnostics 0.1.2")
+                    DebugButton("Controls") { page = "Controls" }
+                    DebugButton("Sensor readings") { page = "Readings" }
+                    DebugButton("Capabilities") { page = "Capabilities" }
+                }
+                if (page == "Controls") {
                 Text(if (d.local) "LOCAL TEST" else if (d.pc) "PC STREAM" else "Idle",
                     fontSize = 14.sp, color = Color(0xFF66BB6A))
                 if (d.message.isNotEmpty()) DebugText(d.message)
@@ -149,28 +163,40 @@ private fun Dashboard(command: (String) -> Unit) {
                 DebugButton("Start local (3 min)") { command("start") }
                 DebugButton("Stop local / ECG") { command("stop") }
                 DebugButton("ECG (30 s)") { command("ecg") }
+                DebugButton("PPG probe (30 s)") { command("ppg_probe") }
+                DebugButton("Temp probe (30 s)") { command("temp_probe") }
+                DebugButton("SpO2 probe (30 s)") { command("spo2_probe") }
                 DebugButton("Flush Samsung") { command("flush") }
                 DebugButton("Reconnect Samsung") { command("sdk") }
                 DebugButton("Clear report / counts") { command("clear") }
-                DebugText("RX = raw samples; queued ≠ BLE delivered. Δ = raw max-min since clear.")
-                d.trackers.forEach { (name, t) ->
-                    if (name in listOf("PPG","HR","ACC","TEMP","ECG","GYRO","MAG","BARO","LIGHT")) {
-                        Spacer(Modifier.height(6.dp))
-                        Text("$name · ${t.state}", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        DebugText("RX ${t.received} / Q ${t.queued}\nReject ${t.rejected} / Drop ${t.dropped}")
-                        DebugText("Age: ${t.lastAgeSeconds?.let { "${it}s" } ?: "—"}")
-                        DebugText(t.lastRaw)
-                        DebugText(t.ranges)
-                        if (t.reasons != "—") DebugText(t.reasons)
-                        if (t.error.isNotEmpty()) DebugText(t.error)
+                DebugButton("Readings") { page = "Readings" }
+                }
+                if (page == "Readings") {
+                    DebugText("Choose a sensor")
+                    d.trackers.forEach { (name, t) ->
+                        DebugButton("$name · RX ${t.received}") { page = name }
                     }
                 }
+                d.trackers[page]?.let { t ->
+                    DebugButton("← Readings") { page = "Readings" }
+                    Text("$page · ${t.state}", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    DebugText("RX ${t.received} / Q ${t.queued}\nSent ${t.sent} / Reject ${t.rejected} / Drop ${t.dropped}")
+                    DebugText("Age: ${t.lastAgeSeconds?.let { "${it}s" } ?: "—"}")
+                    DebugText(t.lastRaw)
+                    DebugText(t.ranges)
+                    DebugText("Statuses: ${t.statuses}")
+                    if (t.reasons != "—") DebugText(t.reasons)
+                    if (t.error.isNotEmpty()) DebugText(t.error)
+                    DebugText("Sent = Android BLE completion, not PC receipt. Δ = raw max-min since clear.")
+                }
+                if (page == "Capabilities") {
                 Text("Supported Samsung trackers", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 DebugText(d.sdkTypes)
                 Text("Android sensor inventory", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 DebugText(d.androidTypes)
                 DebugText("Report: ${WatchDiagnostics.REPORT}")
                 if (d.reportIssue.isNotEmpty()) DebugText(d.reportIssue)
+                }
             }
         }
     }

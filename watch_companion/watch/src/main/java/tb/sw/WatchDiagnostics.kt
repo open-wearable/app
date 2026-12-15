@@ -26,11 +26,13 @@ object WatchDiagnostics {
         val state: String = "Idle",
         val received: Long = 0,
         val queued: Long = 0,
+        val sent: Long = 0,
         val rejected: Long = 0,
         val dropped: Long = 0,
         val lastRaw: String = "—",
         val ranges: String = "—",
         val reasons: String = "—",
+        val statuses: String = "—",
         val lastAgeSeconds: Long? = null,
         val error: String = "",
     )
@@ -53,12 +55,14 @@ object WatchDiagnostics {
         var state = "Idle"
         var received = 0L
         var queued = 0L
+        var sent = 0L
         var rejected = 0L
         var dropped = 0L
         var lastRaw = "—"
         var lastAt: Long? = null
         var error = ""
         val reasons = linkedMapOf<String, Long>()
+        val statuses = linkedMapOf<String, Long>()
         val ranges = linkedMapOf<String, Pair<Double, Double>>()
     }
 
@@ -69,10 +73,11 @@ object WatchDiagnostics {
     @Volatile private var enabled = false
     private var report: File? = null
     private var lastReport = 0L
+    private var lastSignature: Any? = null
     private var reportIssue = ""
     private const val MAX_BYTES = 512 * 1024L
     private val names = listOf("PPG", "HR", "ACC", "TEMP", "ECG", "GYRO", "MAG", "BARO", "LIGHT",
-        "EDA", "BIA", "MFBIA", "SpO2", "SWEAT")
+        "PPG_ON_DEMAND", "TEMP_ON_DEMAND", "SpO2")
 
     fun init(context: Context) = synchronized(lock) {
         enabled = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -80,6 +85,7 @@ object WatchDiagnostics {
         if (enabled) names.forEach { data[it] = MutableTracker() }
         report = if (enabled) File(context.filesDir, REPORT) else null
         lastReport = 0
+        lastSignature = null
         reportIssue = ""
         _state.value = Snapshot(enabled = enabled)
     }
@@ -122,6 +128,19 @@ object WatchDiagnostics {
         }
     }
 
+    fun status(name: String, key: String, value: Int?) = synchronized(lock) {
+        if (enabled) {
+            val t = tracker(name)
+            val k = "$key=$value"
+            val bucket = if (k in t.statuses || t.statuses.size < 48) k else "Other"
+            t.statuses[bucket] = (t.statuses[bucket] ?: 0L) + 1
+        }
+    }
+
+    fun sent(name: String) = synchronized(lock) {
+        if (enabled) tracker(name).sent++
+    }
+
     fun reject(name: String, reason: String) = synchronized(lock) {
         if (enabled) {
             val t = tracker(name)
@@ -140,11 +159,12 @@ object WatchDiagnostics {
     fun clear() = synchronized(lock) {
         if (enabled) {
             data.values.forEach {
-                it.received = 0; it.queued = 0; it.rejected = 0; it.dropped = 0
-                it.lastRaw = "—"; it.lastAt = null; it.ranges.clear(); it.reasons.clear()
+                it.received = 0; it.queued = 0; it.sent = 0; it.rejected = 0; it.dropped = 0
+                it.lastRaw = "—"; it.lastAt = null; it.ranges.clear(); it.reasons.clear(); it.statuses.clear()
             }
             runCatching { report?.delete(); File(report?.parentFile, "$REPORT.old").delete() }
             lastReport = 0
+            lastSignature = null
             reportIssue = ""
         }
     }
@@ -153,15 +173,22 @@ object WatchDiagnostics {
         if (!enabled) return@synchronized
         val now = SystemClock.elapsedRealtime()
         val snapshot = _state.value.copy(trackers = data.mapValues { (_, t) ->
-            Tracker(t.state, t.received, t.queued, t.rejected, t.dropped, t.lastRaw,
+            Tracker(t.state, t.received, t.queued, t.sent, t.rejected, t.dropped, t.lastRaw,
                 t.ranges.entries.joinToString(" | ") { (key, r) ->
                     "$key ${r.first}..${r.second} (Δ ${r.second - r.first})"
                 }.ifEmpty { "—" },
                 t.reasons.entries.joinToString(", ") { "${it.key}=${it.value}" }.ifEmpty { "—" },
+                t.statuses.entries.joinToString(", ") { "${it.key}:${it.value}" }.ifEmpty { "—" },
                 t.lastAt?.let { (now - it) / 1000 }, t.error)
         }, reportIssue = reportIssue)
         _state.value = snapshot
         if (lastReport != 0L && now - lastReport < 5000) return@synchronized
+        // Do not rotate useful test history away with repeated idle summaries.
+        val signature = snapshot.copy(trackers = snapshot.trackers.mapValues { (_, t) ->
+            t.copy(lastAgeSeconds = null)
+        })
+        if (signature == lastSignature) return@synchronized
+        lastSignature = signature
         lastReport = now
         val stamp = "wallMs=${System.currentTimeMillis()} elapsedMs=$now"
         val lines = buildList {
@@ -169,7 +196,7 @@ object WatchDiagnostics {
             add("SDK: ${snapshot.sdkTypes}")
             add("Android: ${snapshot.androidTypes}")
             snapshot.trackers.forEach { (name, t) ->
-                add("$name ${t.state} rx=${t.received} queued=${t.queued} rejected=${t.rejected} dropped=${t.dropped} age=${t.lastAgeSeconds}s raw=${t.lastRaw} ranges=${t.ranges} reasons=${t.reasons} error=${t.error}")
+                add("$name ${t.state} rx=${t.received} queued=${t.queued} sent=${t.sent} rejected=${t.rejected} dropped=${t.dropped} age=${t.lastAgeSeconds}s raw=${t.lastRaw} ranges=${t.ranges} reasons=${t.reasons} statuses=${t.statuses} error=${t.error}")
             }
         }
         lines.forEach { Log.i(TAG, it) }

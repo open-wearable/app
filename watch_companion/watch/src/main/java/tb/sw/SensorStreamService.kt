@@ -125,6 +125,25 @@ class SensorStreamService : Service() {
                 if (bleActive || localActive) showOptions("Stop continuous acquisition first")
                 else handleCommand(0x10.toByte())
             }
+            "ppg_probe", "temp_probe", "spo2_probe" -> {
+                if (bleActive || localActive || WatchStats.state.value.activeMeasurement != "—") {
+                    showOptions("Stop acquisition first")
+                } else {
+                    val name = when (command) {
+                        "ppg_probe" -> "PPG_ON_DEMAND"
+                        "temp_probe" -> "TEMP_ON_DEMAND"
+                        else -> "SpO2"
+                    }
+                    if (bridge.startProbe(name)) {
+                        ecgTimeout?.cancel()
+                        ecgTimeout = scope.launch {
+                            delay(30_000)
+                            commands.post { cancelEcg(); pushStatus(); showOptions("Probe finished") }
+                        }
+                        showOptions("$name: 30 s maximum")
+                    } else showOptions("$name unavailable; see tracker state")
+                }
+            }
             "flush" -> bridge.flushContinuous()
             "sdk" -> {
                 if (bleActive || localActive || WatchStats.state.value.activeMeasurement != "—")

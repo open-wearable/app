@@ -435,8 +435,22 @@ class SensorGattServer(private val context: Context) {
                 if (activeDevice != device) return
                 val item = inFlight ?: return
                 inFlight = null
-                if (status == BluetoothGatt.GATT_SUCCESS) WatchStats.addBytes(item.bytes.size + 3)
-                else recordDrop("notification completion status=$status")
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    WatchStats.addBytes(item.bytes.size + 3)
+                    val name = when (item.uuid) {
+                        SensorProtocol.CHAR_PPG_UUID -> "PPG"
+                        SensorProtocol.CHAR_HR_UUID -> "HR"
+                        SensorProtocol.CHAR_ACC_UUID -> "ACC"
+                        SensorProtocol.CHAR_TEMP_UUID -> "TEMP"
+                        SensorProtocol.CHAR_ECG_UUID -> "ECG"
+                        SensorProtocol.CHAR_GYRO_UUID -> "GYRO"
+                        SensorProtocol.CHAR_MAG_UUID -> "MAG"
+                        SensorProtocol.CHAR_BARO_UUID -> "BARO"
+                        SensorProtocol.CHAR_LIGHT_UUID -> "LIGHT"
+                        else -> null
+                    }
+                    if (name != null) WatchDiagnostics.sent(name)
+                } else recordDrop("notification completion status=$status")
                 sendNext()
             }
         }

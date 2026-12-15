@@ -65,6 +65,7 @@ class AndroidSensorBridge(context: Context) {
             when (event.sensor.type) {
                 Sensor.TYPE_GYROSCOPE -> {
                     val pkt = GyroPacket(ts, event.values[0], event.values[1], event.values[2])
+                    WatchDiagnostics.received("GYRO")
                     WatchDiagnostics.raw("GYRO", "t=$ts X=${pkt.x} Y=${pkt.y} Z=${pkt.z}", "X" to pkt.x, "Y" to pkt.y, "Z" to pkt.z)
                     val ok = gyroCh.trySend(pkt).isSuccess
                     WatchDiagnostics.queued("GYRO", ok)
@@ -74,6 +75,7 @@ class AndroidSensorBridge(context: Context) {
                 }
                 Sensor.TYPE_MAGNETIC_FIELD -> {
                     val pkt = MagnetometerPacket(ts, event.values[0], event.values[1], event.values[2])
+                    WatchDiagnostics.received("MAG")
                     WatchDiagnostics.raw("MAG", "t=$ts X=${pkt.x} Y=${pkt.y} Z=${pkt.z}", "X" to pkt.x, "Y" to pkt.y, "Z" to pkt.z)
                     val ok = magCh.trySend(pkt).isSuccess
                     WatchDiagnostics.queued("MAG", ok)
@@ -87,6 +89,7 @@ class AndroidSensorBridge(context: Context) {
                     val altitudeM = SensorManager.getAltitude(
                         SensorManager.PRESSURE_STANDARD_ATMOSPHERE, hpa)
                     val pkt = BarometerPacket(ts, hpa, altitudeM)
+                    WatchDiagnostics.received("BARO")
                     WatchDiagnostics.raw("BARO", "t=$ts hPa=$hpa altitude=$altitudeM", "hPa" to hpa, "altitude" to altitudeM)
                     val ok = baroCh.trySend(pkt).isSuccess
                     WatchDiagnostics.queued("BARO", ok)
@@ -97,6 +100,7 @@ class AndroidSensorBridge(context: Context) {
                 Sensor.TYPE_LIGHT -> {
                     val lux = event.values[0]
                     val pkt = LightPacket(ts, lux)
+                    WatchDiagnostics.received("LIGHT")
                     WatchDiagnostics.raw("LIGHT", "t=$ts lux=$lux", "lux" to lux)
                     val ok = lightCh.trySend(pkt).isSuccess
                     WatchDiagnostics.queued("LIGHT", ok)

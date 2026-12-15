@@ -53,17 +53,8 @@ object WatchDiagnostics {
 
     private class MutableTracker {
         var state = "Idle"
-        var received = 0L
-        var queued = 0L
-        var sent = 0L
-        var rejected = 0L
-        var dropped = 0L
-        var lastRaw = "—"
-        var lastAt: Long? = null
+        val counters = DiagnosticCounters()
         var error = ""
-        val reasons = linkedMapOf<String, Long>()
-        val statuses = linkedMapOf<String, Long>()
-        val ranges = linkedMapOf<String, Pair<Double, Double>>()
     }
 
     private val lock = Any()
@@ -113,55 +104,33 @@ object WatchDiagnostics {
         }
     }
 
+    fun received(name: String) = synchronized(lock) {
+        if (enabled) tracker(name).counters.receive(SystemClock.elapsedRealtime())
+    }
+
     fun raw(name: String, raw: String, vararg values: Pair<String, Number?>) = synchronized(lock) {
-        if (enabled) {
-            val t = tracker(name)
-            t.received++
-            t.lastRaw = raw
-            t.lastAt = SystemClock.elapsedRealtime()
-            for ((key, number) in values) {
-                val n = number?.toDouble() ?: continue
-                if (!n.isFinite()) continue
-                val range = t.ranges[key]
-                t.ranges[key] = if (range == null) n to n else minOf(range.first, n) to maxOf(range.second, n)
-            }
-        }
+        if (enabled) tracker(name).counters.raw(raw, *values)
     }
 
     fun status(name: String, key: String, value: Int?) = synchronized(lock) {
-        if (enabled) {
-            val t = tracker(name)
-            val k = "$key=$value"
-            val bucket = if (k in t.statuses || t.statuses.size < 48) k else "Other"
-            t.statuses[bucket] = (t.statuses[bucket] ?: 0L) + 1
-        }
+        if (enabled) tracker(name).counters.status(key, value)
     }
 
     fun sent(name: String) = synchronized(lock) {
-        if (enabled) tracker(name).sent++
+        if (enabled) tracker(name).counters.sent()
     }
 
     fun reject(name: String, reason: String) = synchronized(lock) {
-        if (enabled) {
-            val t = tracker(name)
-            t.rejected++
-            t.reasons[reason] = (t.reasons[reason] ?: 0L) + 1
-        }
+        if (enabled) tracker(name).counters.reject(reason)
     }
 
     fun queued(name: String, success: Boolean) = synchronized(lock) {
-        if (enabled) {
-            val t = tracker(name)
-            if (success) t.queued++ else t.dropped++
-        }
+        if (enabled) tracker(name).counters.queued(success)
     }
 
     fun clear() = synchronized(lock) {
         if (enabled) {
-            data.values.forEach {
-                it.received = 0; it.queued = 0; it.sent = 0; it.rejected = 0; it.dropped = 0
-                it.lastRaw = "—"; it.lastAt = null; it.ranges.clear(); it.reasons.clear(); it.statuses.clear()
-            }
+            data.values.forEach { it.counters.clear() }
             runCatching { report?.delete(); File(report?.parentFile, "$REPORT.old").delete() }
             lastReport = 0
             lastSignature = null
@@ -173,13 +142,10 @@ object WatchDiagnostics {
         if (!enabled) return@synchronized
         val now = SystemClock.elapsedRealtime()
         val snapshot = _state.value.copy(trackers = data.mapValues { (_, t) ->
-            Tracker(t.state, t.received, t.queued, t.sent, t.rejected, t.dropped, t.lastRaw,
-                t.ranges.entries.joinToString(" | ") { (key, r) ->
-                    "$key ${r.first}..${r.second} (Δ ${r.second - r.first})"
-                }.ifEmpty { "—" },
-                t.reasons.entries.joinToString(", ") { "${it.key}=${it.value}" }.ifEmpty { "—" },
-                t.statuses.entries.joinToString(", ") { "${it.key}:${it.value}" }.ifEmpty { "—" },
-                t.lastAt?.let { (now - it) / 1000 }, t.error)
+            val c = t.counters
+            Tracker(t.state, c.received, c.queued, c.sent, c.rejected, c.dropped, c.lastRaw,
+                c.rangesText(), c.reasonsText(), c.statusesText(),
+                c.lastAt?.let { (now - it) / 1000 }, t.error)
         }, reportIssue = reportIssue)
         _state.value = snapshot
         if (lastReport != 0L && now - lastReport < 5000) return@synchronized

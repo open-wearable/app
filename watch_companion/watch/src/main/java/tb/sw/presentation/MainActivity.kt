@@ -81,6 +81,17 @@ class MainActivity : ComponentActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Local on-demand probes require a foreground activity.
+        val d = WatchDiagnostics.state.value
+        if (d.enabled && !d.pc && WatchStats.state.value.activeMeasurement != "—") {
+            startService(Intent(this, SensorStreamService::class.java)
+                .setAction(SensorStreamService.ACTION_DIAGNOSTIC)
+                .putExtra(SensorStreamService.EXTRA_COMMAND, "stop"))
+        }
+    }
+
     private fun startStreamService() {
         val intent = Intent(this, SensorStreamService::class.java)
         ContextCompat.startForegroundService(this, intent)

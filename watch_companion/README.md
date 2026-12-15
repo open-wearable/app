@@ -34,3 +34,9 @@ Filter Logcat with tag:WatchDiagnostics for five-second summaries while the diag
 adb shell run-as com.tbiliyor.watchsensors.dces cat files/sensor-diagnostics.txt
 ```
 The report contains personal raw sensor values; use only for controlled personal tests, clear it on the watch when finished and do not share participant recordings. Release builds do not enable diagnostic controls or report logging. Reports are summaries, not a full-rate recording. Actual Android build and hardware acquisition must still be verified with the locally licensed AAR.
+
+The diagnostic counter/range/status core has a standalone JVM regression check, requiring no Samsung or Android SDK:
+```
+kotlinc watch/src/main/java/tb/sw/DiagnosticCounters.kt tests/DiagnosticCountersCheck.kt -include-runtime -d checks.jar
+java -jar checks.jar
+```

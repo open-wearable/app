@@ -325,9 +325,10 @@ class SamsungSensorBridge(private val context: Context) {
                         Log.i(TAG, "$name first batch: ${list.size} data points")
                     }
                     for (dp in list) {
+                        WatchDiagnostics.received(name)
                         runCatching { onData(dp) }.onFailure {
                             WatchDiagnostics.reject(name, "Decode exception")
-                            reportTrackerIssue(name, "Decode error: ${it.message}")
+                            WatchDiagnostics.lifecycle(name, "Decode error", it.message ?: "Unknown")
                         }
                     }
                 }

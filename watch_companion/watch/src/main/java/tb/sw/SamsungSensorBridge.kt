@@ -553,9 +553,7 @@ class SamsungSensorBridge(private val context: Context) {
         val rawX = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X)
         val rawY = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y)
         val rawZ = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z)
-        val status = dp.getValue(ValueKey.AccelerometerSet.STATUS)
-        WatchDiagnostics.raw("ACC", "t=${dp.timestamp} X=$rawX Y=$rawY Z=$rawZ status=$status", "X" to rawX, "Y" to rawY, "Z" to rawZ)
-        WatchDiagnostics.status("ACC", "status", status)
+        WatchDiagnostics.raw("ACC", "t=${dp.timestamp} X=$rawX Y=$rawY Z=$rawZ", "X" to rawX, "Y" to rawY, "Z" to rawZ)
         if (rawX == null || rawY == null || rawZ == null) {
             WatchDiagnostics.reject("ACC", "Missing axis")
             return

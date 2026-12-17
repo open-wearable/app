@@ -26,6 +26,23 @@ class TestSyncAudit(unittest.TestCase):
             self.assertEqual(out.bad_intervals, 0)
             self.assertEqual(main([str(root), "--require-faros"]), 2)
 
+    def test_watch_32bit_epoch_is_only_a_candidate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "Galaxy Watch5 Pro (test)_PPG.csv"
+            epoch = 1797505978070
+            with path.open("w", newline="") as file:
+                w = csv.writer(file)
+                w.writerow(["timestamp", "Green", "Red", "Infrared",
+                            "recorder_received_unix_us"])
+                for i in range(10):
+                    true_unix_ms = epoch + i * 40
+                    w.writerow([true_unix_ms % (2**32), i, i+1, i+2,
+                                (true_unix_ms + 180) * 1000])
+            result = audit_csv(path)
+            self.assertEqual(result.watch_candidate_era, 418)
+            self.assertEqual(result.watch_candidate_host_delay_ms, 180)
+
     def test_faros_metadata_and_host_overlap(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

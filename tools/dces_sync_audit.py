@@ -23,6 +23,8 @@ class StreamAudit:
     host_last_us: int | None
     faros_crc_invalid: int | None = None
     faros_lost_packets: int | None = None
+    watch_candidate_era: int | None = None
+    watch_candidate_host_delay_ms: float | None = None
 
 
 def _integer(value):
@@ -41,6 +43,41 @@ def _exponent(name, metadata):
     if name.startswith("OpenEarable-") or name.startswith("Faros 360"):
         return -6
     return -3
+
+
+_WATCH_SAMSUNG_CHANNELS = {
+    "ppg", "heart rate", "ibi", "accelerometer", "temperature", "ecg"
+}
+
+
+def _watch_epoch_candidate(rows, name):
+    """Diagnose possible Unix-ms low-32-bit truncation of Samsung DataPoint time.
+
+    Returns only a candidate wrapping era and host observation delay. No
+    timestamps are rewritten. Android IMU sensors use a DIFFERENT clock and
+    must not be interpreted by this heuristic.
+    """
+    channel = name.rsplit("_", 1)[-1].removesuffix(".csv").lower()
+    if not name.startswith("Galaxy Watch") or channel not in _WATCH_SAMSUNG_CHANNELS:
+        return None, None
+    wrap = 1 << 32
+    observations = []
+    for row in rows:
+        native = _integer(row.get("timestamp"))
+        host_us = _integer(row.get("recorder_received_unix_us"))
+        if native is None or host_us is None:
+            continue
+        low32 = native & (wrap - 1)
+        host_ms = host_us // 1000
+        era = round((host_ms - low32) / wrap)
+        reconstructed = era * wrap + low32
+        observations.append((era, host_ms - reconstructed))
+    if len(observations) < 3 or len({era for era, _ in observations}) != 1:
+        return None, None
+    delays = [delay for _, delay in observations]
+    if max(abs(delay) for delay in delays) > 60_000:
+        return None, None
+    return observations[0][0], statistics.median(delays)
 
 
 def audit_csv(path: Path, metadata=None):
@@ -80,12 +117,14 @@ def audit_csv(path: Path, metadata=None):
     host = [_integer(row.get("recorder_observed_monotonic_us")) for row in rows]
     host = [v for v in host if v is not None]
     last = rows[-1]
+    era, candidate_delay = _watch_epoch_candidate(rows, path.name)
     return StreamAudit(
         path.name, len(rows), frequency, med_ms,
         sum(d <= 0 for d in intervals), repeat,
         host[0] if host else None, host[-1] if host else None,
         _integer(last.get("crc_invalid_candidates_total")),
         _integer(last.get("estimated_missing_packets_total")),
+        era, candidate_delay,
     )
 
 
@@ -130,6 +169,12 @@ def main(argv=None):
         if a.faros_lost_packets is not None:
             print(f"    Faros transport: CRC invalid={a.faros_crc_invalid}, "
                   f"estimated missing packets={a.faros_lost_packets}")
+        if a.watch_candidate_era is not None:
+            print(f"    Watch Samsung low32/Unix-ms candidate: era={a.watch_candidate_era}, "
+                  f"median host callback delay={a.watch_candidate_host_delay_ms:.1f} ms "
+                  "(hypothesis only; NOT synchronized)")
+        elif a.name.startswith("Galaxy Watch"):
+            print("    Watch timestamp epoch unverified: cannot infer from this export")
         if a.repeated_values_pct is not None and a.repeated_values_pct > 80:
             print("    WARNING: mostly repeated values, not verified independent samples")
     print("Faros ECG reference:", "RECORDED" if faros else "ABSENT")
@@ -142,7 +187,7 @@ def main(argv=None):
     if not metadata:
         print("No provenance manifest: verify clock epoch and units before comparing files")
     print("Timing is only an observation audit. BLE delays, device clock offsets, "
-          "physiological ECG→PPG transit and drift are NOT calibrated.")
+          "physiological ECG-to-PPG transit and drift are NOT calibrated.")
     return 2 if args.require_faros and not faros else 0
 
 

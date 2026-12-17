@@ -22,6 +22,7 @@ class SensorRecorderProvider with ChangeNotifier {
     platform: _WebAudioInputPlatform(),
   )..addListener(_notifyListenersIfActive);
   bool _isRecording = false;
+  bool Function(Wearable, Sensor)? _shouldRecordSensor;
   bool _hasSensorsConnected = false;
   bool _disposed = false;
   String? _currentDirectory;
@@ -79,12 +80,16 @@ class SensorRecorderProvider with ChangeNotifier {
     return _audioInput.applySelectedSource();
   }
 
-  Future<void> startRecording(String dirname) async {
+  Future<void> startRecording(
+    String dirname, {
+    bool Function(Wearable, Sensor)? shouldRecordSensor,
+  }) async {
     if (_isRecording) {
       return;
     }
 
     _isRecording = true;
+    _shouldRecordSensor = shouldRecordSensor;
     _currentDirectory = dirname;
     _recordingStart = DateTime.now();
     _sessions.clear();
@@ -116,6 +121,7 @@ class SensorRecorderProvider with ChangeNotifier {
     }
 
     _isRecording = false;
+    _shouldRecordSensor = null;
     _recordingStart = null;
 
     final folderPath = _currentDirectory;
@@ -227,6 +233,8 @@ class SensorRecorderProvider with ChangeNotifier {
     }
 
     for (final sensor in wearable.requireCapability<SensorManager>().sensors) {
+      if (_shouldRecordSensor != null &&
+          !_shouldRecordSensor!(wearable, sensor)) continue;
       final key = _sensorRecordingKey(wearable: wearable, sensor: sensor);
       if (_sessions.containsKey(key)) {
         continue;

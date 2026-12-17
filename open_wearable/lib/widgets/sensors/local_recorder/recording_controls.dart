@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:logger/logger.dart';
 import 'package:open_wearable/view_models/sensor_recorder_provider_facade.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
+import 'package:open_wearable/models/sensor_capture_selection.dart';
+import 'package:open_earable_flutter/open_earable_flutter.dart' show Wearable, Sensor;
 import 'package:open_wearable/widgets/sensors/local_recorder/local_recorder_dialogs.dart';
 import 'package:open_wearable/widgets/sensors/local_recorder/local_recorder_files.dart';
 import 'package:provider/provider.dart';
@@ -195,7 +197,16 @@ class _RecordingControls extends State<RecordingControls> {
                         if (!proceed) return;
                       }
 
-                      widget.recorder.startRecording(dir);
+                      final wearables = context.read<WearablesProvider>();
+                      await widget.recorder.startRecording(
+                        dir,
+                        shouldRecordSensor: (Wearable wearable, Sensor sensor) =>
+                            isSensorStreamSelected(
+                              sensor: sensor,
+                              configurationProvider: wearables
+                                  .sensorConfigurationProviders[wearable],
+                            ),
+                      );
                       await widget.updateRecordingsList(); // Refresh list
                     },
             )

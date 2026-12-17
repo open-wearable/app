@@ -5,6 +5,8 @@ import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:go_router/go_router.dart';
 import 'package:logger/logger.dart';
 import 'package:open_wearable/models/labels/label_group.dart';
+import 'package:open_wearable/models/sensor_capture_selection.dart';
+import 'package:open_earable_flutter/open_earable_flutter.dart' show Wearable, Sensor;
 import 'package:open_wearable/widgets/sensors/local_recorder/local_recorder_dialogs.dart';
 import 'package:provider/provider.dart';
 import 'package:open_wearable/view_models/label_group_provider.dart';
@@ -270,8 +272,17 @@ class _LocalRecorderViewState extends State<LocalRecorderView> {
       if (!proceed) return;
     }
 
+    final wearables = context.read<WearablesProvider>();
     try {
-      await recorder.startRecording(dir);
+      await recorder.startRecording(
+        dir,
+        shouldRecordSensor: (Wearable wearable, Sensor sensor) =>
+            isSensorStreamSelected(
+              sensor: sensor,
+              configurationProvider:
+                  wearables.sensorConfigurationProviders[wearable],
+            ),
+      );
       await _listRecordings();
     } catch (e) {
       _logger.e('Error starting recording: $e');

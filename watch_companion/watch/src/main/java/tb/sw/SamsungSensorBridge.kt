@@ -498,7 +498,7 @@ class SamsungSensorBridge(private val context: Context) {
     private fun onPpg(dp: DataPoint) = readPpg(dp, "PPG", localOnly = false)
 
     private fun readPpg(dp: DataPoint, name: String, localOnly: Boolean) {
-        val ts = dp.timestamp.toInt()
+        val ts = dp.timestamp
         // Only ask for keys whose LED was actually requested.
         val green = if (PpgType.GREEN in ppgSelection) dp.getValue(ValueKey.PpgSet.PPG_GREEN) else null
         val red = if (PpgType.RED in ppgSelection) dp.getValue(ValueKey.PpgSet.PPG_RED) else null
@@ -528,7 +528,7 @@ class SamsungSensorBridge(private val context: Context) {
     }
 
     private fun onHr(dp: DataPoint) {
-        val ts = dp.timestamp.toInt()
+        val ts = dp.timestamp
         val hr = dp.getValue(ValueKey.HeartRateSet.HEART_RATE)
         val hrStatus = dp.getValue(ValueKey.HeartRateSet.HEART_RATE_STATUS)
         val intervals = dp.getValue(ValueKey.HeartRateSet.IBI_LIST).orEmpty()
@@ -549,7 +549,7 @@ class SamsungSensorBridge(private val context: Context) {
     }
 
     private fun onAcc(dp: DataPoint) {
-        val ts = dp.timestamp.toInt()
+        val ts = dp.timestamp
         val rawX = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_X)
         val rawY = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Y)
         val rawZ = dp.getValue(ValueKey.AccelerometerSet.ACCELEROMETER_Z)
@@ -568,7 +568,7 @@ class SamsungSensorBridge(private val context: Context) {
     private fun onTemp(dp: DataPoint) = readTemp(dp, "TEMP", localOnly = false)
 
     private fun readTemp(dp: DataPoint, name: String, localOnly: Boolean) {
-        val ts = dp.timestamp.toInt()
+        val ts = dp.timestamp
         val skin = dp.getValue(ValueKey.SkinTemperatureSet.OBJECT_TEMPERATURE)
         val ambient = dp.getValue(ValueKey.SkinTemperatureSet.AMBIENT_TEMPERATURE)
         val status = dp.getValue(ValueKey.SkinTemperatureSet.STATUS)
@@ -603,7 +603,7 @@ class SamsungSensorBridge(private val context: Context) {
     }
 
     private fun onEcg(dp: DataPoint) {
-        val ts = dp.timestamp.toInt()
+        val ts = dp.timestamp
         val mv = dp.getValue(ValueKey.EcgSet.ECG_MV)
         val minValue = dp.getValue(ValueKey.EcgSet.MIN_THRESHOLD_MV)
         val maxValue = dp.getValue(ValueKey.EcgSet.MAX_THRESHOLD_MV)

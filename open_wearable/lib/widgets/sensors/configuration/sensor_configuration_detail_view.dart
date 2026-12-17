@@ -45,6 +45,14 @@ class SensorConfigurationDetailView extends StatelessWidget {
       );
     }
     final rates = selectableValues.whereType<SensorFrequencyConfigurationValue>().toList();
+    // A streaming-only control already has an On/Off switch under Data Targets.
+    // Avoid showing a second redundant Operating State dropdown.
+    final valuesWithTargets = sensorConfiguration.values
+        .whereType<ConfigurableSensorConfigurationValue>().toList();
+    final targetIsTheOnlySwitch = rates.isEmpty &&
+        sensorConfiguration.values.isNotEmpty &&
+        valuesWithTargets.length == sensorConfiguration.values.length &&
+        valuesWithTargets.map((v) => v.withoutOptions().key).toSet().length == 1;
     final fixedNominalRate = rates.isNotEmpty &&
         rates.map((v) => v.frequencyHz).toSet().length == 1;
     final dropdownSelection = _resolveSelection(
@@ -125,32 +133,36 @@ class SensorConfigurationDetailView extends StatelessWidget {
           const SizedBox(height: 12),
         ],
         Text(
-          rates.isNotEmpty
-              ? (fixedNominalRate ? 'Nominal sampling rate (fixed)' : 'Sampling Rate')
-              : 'Operating State',
+          targetIsTheOnlySwitch
+              ? 'Sampling Rate'
+              : rates.isNotEmpty
+                  ? (fixedNominalRate ? 'Nominal sampling rate (fixed)' : 'Sampling Rate')
+                  : 'Operating State',
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 3),
         Text(
-          rates.isNotEmpty
-              ? (fixedNominalRate
-                  ? 'Firmware-exposed nominal rate; cannot be adjusted here. '
-                    'Measure the actual output rate from saved timestamps.'
-                  : 'Choose the supported sampling rate.')
-              : (sensorConfiguration.name.contains('(BLE output)')
-                  ? 'On also enables the corresponding tracker in the '
-                    'DCES watch companion; Samsung controls its actual rate.'
-                  : 'Choose the available operating state. Sampling rate is not adjustable here.'),
+          targetIsTheOnlySwitch
+              ? 'The device controls its sampling frequency; no adjustable '
+                  'rate is exposed. Verify the actual rate from the recorded CSV.'
+              : rates.isNotEmpty
+                  ? (fixedNominalRate
+                      ? 'Firmware-exposed nominal rate; cannot be adjusted here. '
+                          'Measure the actual output rate from saved timestamps.'
+                      : 'Choose the supported sampling rate.')
+                  : 'Choose the available operating state.',
           style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
         ),
         const SizedBox(height: 8),
-        selectableValues.isEmpty
-            ? Text(
-                'No configuration values are available for this sensor.',
+        targetIsTheOnlySwitch
+            ? const SizedBox.shrink()
+            : selectableValues.isEmpty
+                ? Text(
+                    'No configuration values are available for this sensor.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                     ),

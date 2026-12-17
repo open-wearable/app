@@ -32,6 +32,12 @@ Le script lit uniquement les CSV et calcule les débits enregistrés, les timest
 3. Détecter les pics d'accélération par appareil. Estimer les écarts et leur variation, en tenant compte des horloges natives, de la réception BLE et du jitter.
 4. Si le Faros est connecté, enregistrer son ECG simultanément mais **ne pas** le comparer comme signal mécanique : son ACC n'est pas décodé. La comparaison ECG/PPG ultérieure inclura le temps de propagation physiologique de l'onde de pouls.
 
+Pour calculer les offsets d'arrivée des trois impulsions sur le PC :
+    
+    python .\\app\\tools\\dces_sync_pulses.py "C:\\Users\\Nicolas\\Documents\\Recordings\\OpenWearables_Recording_<date>"
+
+Ce test exige les quatre CSV d'accéléromètre avec recorder_observed_monotonic_us. Il détecte des pics de variation de vitesse vectorielle, les associe à +/-3 secondes de la référence OE gauche et affiche offset et variation en ms/min. Les différences incluent les paquets BLE et la latence des callbacks et ne sont donc pas une mesure directe de dérive des oscillateurs matériels. Si moins de trois événements correspondants sont détectés, le script échoue explicitement.
+
 Le simple fait que deux horloges semblent proches, ou que les flux arrivent pendant les mêmes secondes, ne prouve pas une synchronisation physique. Les offsets et dérives nécessitent une calibration matérielle.
 
 ## Statut de la montre

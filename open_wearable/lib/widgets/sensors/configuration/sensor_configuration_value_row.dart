@@ -156,7 +156,13 @@ class SensorConfigurationValueRow extends StatelessWidget {
                 if (!isMixed) ...[
                   const SizedBox(width: 6),
                   _SamplingRatePill(
-                    label: _statusPillLabel(selectedValue, isOn: isOn),
+                    label: _statusPillLabel(
+                      selectedValue,
+                      isOn: isOn,
+                      fixedNominalRate: sensorConfiguration.values
+                          .whereType<SensorFrequencyConfigurationValue>()
+                          .map((v) => v.frequencyHz).toSet().length == 1,
+                    ),
                     foreground: isOn
                         ? accentColor
                         : (isApplied
@@ -263,12 +269,15 @@ class SensorConfigurationValueRow extends StatelessWidget {
   String _statusPillLabel(
     SensorConfigurationValue? value, {
     required bool isOn,
+    required bool fixedNominalRate,
   }) {
     if (!isOn) {
       return 'Off';
     }
     if (value is SensorFrequencyConfigurationValue) {
-      return _formatFrequency(value.frequencyHz);
+      return fixedNominalRate
+          ? '${_formatFrequency(value.frequencyHz)} nominal'
+          : _formatFrequency(value.frequencyHz);
     }
     return 'On';
   }

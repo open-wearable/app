@@ -44,6 +44,9 @@ class SensorConfigurationDetailView extends StatelessWidget {
                 ),
       );
     }
+    final rates = selectableValues.whereType<SensorFrequencyConfigurationValue>().toList();
+    final fixedNominalRate = rates.isNotEmpty &&
+        rates.map((v) => v.frequencyHz).toSet().length == 1;
     final dropdownSelection = _resolveSelection(
       selectableValues,
       selectedValue,
@@ -122,17 +125,24 @@ class SensorConfigurationDetailView extends StatelessWidget {
           const SizedBox(height: 12),
         ],
         Text(
-          selectableValues.any((value) => value is SensorFrequencyConfigurationValue)
-              ? 'Sampling Rate' : 'Operating State',
+          rates.isNotEmpty
+              ? (fixedNominalRate ? 'Nominal sampling rate (fixed)' : 'Sampling Rate')
+              : 'Operating State',
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
         ),
         const SizedBox(height: 3),
         Text(
-          selectableValues.any((value) => value is SensorFrequencyConfigurationValue)
-              ? 'Set how often this sensor is sampled.'
-              : 'Choose the available operating state. Sampling rate is not adjustable here.',
+          rates.isNotEmpty
+              ? (fixedNominalRate
+                  ? 'Firmware-exposed nominal rate; cannot be adjusted here. '
+                    'Measure the actual output rate from saved timestamps.'
+                  : 'Choose the supported sampling rate.')
+              : (sensorConfiguration.name.contains('(BLE output)')
+                  ? 'On also enables the corresponding tracker in the '
+                    'DCES watch companion; Samsung controls its actual rate.'
+                  : 'Choose the available operating state. Sampling rate is not adjustable here.'),
           style: Theme.of(context).textTheme.labelMedium?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),

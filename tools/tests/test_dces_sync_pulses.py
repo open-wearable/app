@@ -34,7 +34,7 @@ class TestImpulseQualification(unittest.TestCase):
             root = Path(temporary)
             path = root / "One ring_Accelerometer.csv"
             with path.open("w", newline="") as file:
-                file.write("timestamp,X,Y,Z\\n0,0,0,0\\n")
+                file.write("timestamp,X,Y,Z\n0,0,0,0\n")
             self.assertEqual(find_impulses(path), [])
             self.assertEqual(main([str(root)]), 2)
 

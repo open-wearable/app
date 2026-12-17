@@ -3,6 +3,7 @@ import 'package:flutter_platform_widgets/flutter_platform_widgets.dart';
 import 'package:go_router/go_router.dart';
 import 'package:open_earable_flutter/open_earable_flutter.dart';
 import 'package:open_wearable/models/wearable_display_group.dart';
+import 'package:open_wearable/models/sensor_capture_selection.dart';
 import 'package:open_wearable/view_models/sensor_data_provider.dart';
 import 'package:open_wearable/view_models/sensor_recorder_provider_facade.dart';
 import 'package:open_wearable/view_models/wearables_provider.dart';
@@ -58,7 +59,11 @@ class _SensorValuesPageState extends State<SensorValuesPage>
       builder: (context, graphSettings) {
         return Consumer<WearablesProvider>(
           builder: (context, wearablesProvider, child) {
-            return FutureBuilder<List<WearableDisplayGroup>>(
+            return AnimatedBuilder(
+              animation: Listenable.merge(
+                wearablesProvider.sensorConfigurationProviders.values.toList(),
+              ),
+              builder: (context, _) => FutureBuilder<List<WearableDisplayGroup>>(
               future: _wearableGroupsFutureFor(wearablesProvider),
               builder: (context, snapshot) {
                 final groups = orderWearableGroupsByNameAndSide(
@@ -79,6 +84,7 @@ class _SensorValuesPageState extends State<SensorValuesPage>
                   final hasAnySensors = _hasAnySensors(orderedWearables);
                   final charts = _buildCharts(
                     orderedWearables,
+                    wearablesProvider: wearablesProvider,
                     hideCardsWithoutLiveData:
                         graphSettings.hideGraphsWithoutData,
                   );
@@ -137,6 +143,7 @@ class _SensorValuesPageState extends State<SensorValuesPage>
                   builder: (context, ___) => buildContent(),
                 );
               },
+            ),
             );
           },
         );
@@ -240,6 +247,7 @@ class _SensorValuesPageState extends State<SensorValuesPage>
 
   List<Widget> _buildCharts(
     List<Wearable> orderedWearables, {
+    required WearablesProvider wearablesProvider,
     required bool hideCardsWithoutLiveData,
   }) {
     final charts = <Widget>[];
@@ -249,6 +257,11 @@ class _SensorValuesPageState extends State<SensorValuesPage>
       }
       for (final sensor
           in wearable.requireCapability<SensorManager>().sensors) {
+        if (!isSensorStreamSelected(
+          sensor: sensor,
+          configurationProvider:
+              wearablesProvider.sensorConfigurationProviders[wearable],
+        )) continue;
         final provider = _sensorDataProvider[(wearable, sensor)];
         if (provider == null) {
           continue;

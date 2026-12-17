@@ -40,3 +40,34 @@ The diagnostic counter/range/status core has a standalone JVM regression check, 
 kotlinc watch/src/main/java/tb/sw/DiagnosticCounters.kt tests/DiagnosticCountersCheck.kt -include-runtime -d checks.jar
 java -jar checks.jar
 ```
+
+## Per-sensor control (DCES 0.1.3)
+
+The Windows PC now exposes each available watch sensor through the same
+configurable **Live stream to phone** target used by One Ring. There is NO
+user-facing **Continuous sensors (group)** switch. Select a sensor target,
+then Apply Profiles. The first enabled target starts continuous capture
+automatically; the last disabled target stops it. A disabled Samsung
+PPG/HR/accelerometer/temperature target stops the physical tracker, and
+disabled Android gyroscope/magnetometer/pressure/light outputs are not
+registered. ECG remains separately on demand.
+
+The documented fixed *native* Samsung continuous rates are PPG 25 Hz,
+HR/IBI 1 Hz, accelerometer 25 Hz. The PC displays a single fixed nominal
+rate for these streams, like One Ring; this is NOT a command to set the
+Samsung physical sampling frequency. For skin temperature and Android
+sensors, the app does not promise a numeric hardware rate and explicitly
+labels the rate as device-controlled. Actual rates are audited from CSV.
+Sensor availability, permissions and HR validity still depend on Samsung
+and on correct watch placement.
+
+Unlike OpenEarable earbuds, the watch has no SD-card recorder integration
+in the existing bridge. The Ring also exposes only its BLE Live stream
+target. **Record to SD card is intentionally not exposed on the watch**:
+the PC Recorder is the supported capture target and must be started
+separately. Do not equate opening a stream with saving it.
+
+This companion must be installed with the corresponding PC SDK version;
+older 0.1.2 companions need the previous manual group switch and are
+rejected by the new SDK. The research GATT UUIDs, packet encodings and
+BLE security implementation are unchanged.

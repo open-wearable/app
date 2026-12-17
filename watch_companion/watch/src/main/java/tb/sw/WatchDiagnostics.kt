@@ -47,7 +47,7 @@ object WatchDiagnostics {
         val androidTypes: String = "Unknown",
         val trackers: Map<String, Tracker> = emptyMap(),
         val message: String = "",
-        val routing: Int = 0x17,
+        val routing: Int = 0,
         val reportIssue: String = "",
     )
 

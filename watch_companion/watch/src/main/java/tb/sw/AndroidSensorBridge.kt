@@ -58,6 +58,17 @@ class AndroidSensorBridge(context: Context) {
 
     private val owners = mutableSetOf<String>()
     private val ownersLock = Any()
+    // Standard Android sensors can be registered separately. This mask
+    // matches the four higher BLE routing bits (GYRO, MAG, BARO, LIGHT).
+    private var selectedMask: Int = 0xF0
+
+    fun select(mask: Int) = synchronized(ownersLock) {
+        val next = mask and 0xF0
+        if (selectedMask == next) return@synchronized
+        if (owners.isNotEmpty()) stopSensors()
+        selectedMask = next
+        if (owners.isNotEmpty()) startSensors()
+    }
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -132,11 +143,18 @@ class AndroidSensorBridge(context: Context) {
     fun inventory() = sensorManager.getSensorList(Sensor.TYPE_ALL).joinToString(", ") { "${it.stringType} (${it.name})" }
 
     private fun startSensors() {
-        listOf("GYRO" to gyro, "MAG" to mag, "BARO" to baro, "LIGHT" to light).forEach { (name, sensor) ->
-            if (sensor == null) WatchDiagnostics.lifecycle(name, "Unsupported")
-            else {
-                val registered = sensorManager.registerListener(listener, sensor, SAMPLING_DELAY)
-                WatchDiagnostics.lifecycle(name, if (registered) "Registered" else "Error")
+        listOf(
+            Triple("GYRO", gyro, 4), Triple("MAG", mag, 5),
+            Triple("BARO", baro, 6), Triple("LIGHT", light, 7),
+        ).forEach { (name, sensor, bit) ->
+            when {
+                (selectedMask and (1 shl bit)) == 0 ->
+                    WatchDiagnostics.lifecycle(name, "Disabled")
+                sensor == null -> WatchDiagnostics.lifecycle(name, "Unsupported")
+                else -> {
+                    val registered = sensorManager.registerListener(listener, sensor, SAMPLING_DELAY)
+                    WatchDiagnostics.lifecycle(name, if (registered) "Registered" else "Error")
+                }
             }
         }
         Log.i(TAG, "Standard sensors started " +

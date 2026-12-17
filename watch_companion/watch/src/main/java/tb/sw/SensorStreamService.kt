@@ -105,6 +105,7 @@ class SensorStreamService : Service() {
         }
         bridge.select(selectedMask, ppgMode)
         localActive = true
+        androidBridge.select(0xF0) // Local diagnostics explicitly test all four Android sensors.
         androidBridge.acquire(OWNER_UI)
         bridge.acquire(OWNER_UI)
         localTimeout = scope.launch {
@@ -174,8 +175,9 @@ class SensorStreamService : Service() {
             }
         }
     }
-    // Default DCES outputs: PPG, HR/IBI, ACC, GYRO. No GPS.
-    @Volatile private var routingMask = 0x17
+    // Every PC data target is Off until explicitly enabled. The continuous
+    // acquisition group is internal and follows the routing mask automatically.
+    @Volatile private var routingMask = 0
     private fun routed(bit: Int) = bleActive && (routingMask and (1 shl bit)) != 0
 
     override fun onCreate() {
@@ -199,7 +201,15 @@ class SensorStreamService : Service() {
         showOptions()
         gatt = SensorGattServer(this).apply {
             commandListener = { cmd -> commands.post { handleCommand(cmd) }; Unit }
-            disconnectListener = { commands.post { bleStop(); cancelEcg() }; Unit }
+            disconnectListener = {
+                commands.post {
+                    bleStop()
+                    routingMask = 0 // avoid stale enabled bits on reconnection
+                    cancelEcg()
+                    pushStatus()
+                }
+                Unit
+            }
         }
         bridge.connect()
         gatt.start()
@@ -307,13 +317,18 @@ class SensorStreamService : Service() {
     // -- Command handling ---------------------------------------------------
 
     private fun handleCommand(cmd: Byte) {
-        val previousRoutingMask = routingMask
-        when (val value = cmd.toInt() and 0xff) {
-            0x01 -> bleStart()
-            0x02 -> bleStop()
+        val value = cmd.toInt() and 0xff
+        val oldMask = routingMask
+        when (value) {
+            // Kept only for compatibility with the earlier wire protocol.
+            // New app versions never display or send a group switch.
+            0x01 -> if (routingMask != 0) bleStart()
+            0x02 -> {
+                bleStop()
+                routingMask = 0
+            }
             0x10 -> {
                 cancelEcg()
-                // Explicit ECG measurement; stop local continuous tests.
                 localStop()
                 if (bridge.startEcgMeasurement()) {
                     ecgTimeout = scope.launch {
@@ -328,15 +343,31 @@ class SensorStreamService : Service() {
             in 0x40..0x47 -> routingMask = routingMask and (1 shl (value - 0x40)).inv()
             else -> Log.d(TAG, "Unsupported research command $value")
         }
-        // The PC's BLE output settings also determine which Samsung
-        // physical trackers are active. Never leave disabled trackers running.
-        // Changes to the Android-only sensors (bits 4..7) need no restart.
-        if (bleActive &&
-            ((previousRoutingMask xor routingMask) and WatchDiagnostics.ALL) != 0) {
-            bridge.release(OWNER_BLE)
-            bridge.select(routingMask and WatchDiagnostics.ALL, "RGB")
-            bridge.acquire(OWNER_BLE)
-            Log.i(TAG, "PC changed active Samsung trackers: mask=${routingMask and WatchDiagnostics.ALL}")
+
+        // Per-stream targets drive the acquisition lifecycle. The last Off
+        // stops Samsung and Android acquisition, with no second group button.
+        if (value in 0x30..0x47) {
+            when {
+                routingMask == 0 -> {
+                    if (bleActive) bleStop()
+                }
+                !bleActive -> bleStart()
+                routingMask != oldMask -> {
+                    // Only restart the Samsung trackers when their physical
+                    // selection changes. Android sensors have their own mask.
+                    if ((oldMask xor routingMask) and WatchDiagnostics.ALL != 0) {
+                        bridge.release(OWNER_BLE)
+                        bridge.select(routingMask and WatchDiagnostics.ALL, "RGB")
+                        bridge.acquire(OWNER_BLE)
+                    }
+                    if ((oldMask xor routingMask) and 0xF0 != 0) {
+                        androidBridge.select(routingMask)
+                    }
+                }
+            }
+            if (routingMask != oldMask) {
+                Log.i(TAG, "PC output mask=$routingMask, continuous group=$bleActive")
+            }
         }
         showOptions()
         pushStatus()
@@ -353,6 +384,7 @@ class SensorStreamService : Service() {
         sessionId++
         bleActive = true
         // The working Android sensors do not depend on Samsung's SDK policy.
+        androidBridge.select(routingMask)
         androidBridge.acquire(OWNER_BLE)
         bridge.acquire(OWNER_BLE)
         showOptions("PC acquisition")
@@ -360,6 +392,7 @@ class SensorStreamService : Service() {
     }
 
     private fun bleStop() {
+        if (!bleActive) return
         bleActive = false
         gatt.clearPendingData()
         bridge.release(OWNER_BLE)

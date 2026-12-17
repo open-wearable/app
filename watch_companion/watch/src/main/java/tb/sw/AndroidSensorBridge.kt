@@ -72,7 +72,7 @@ class AndroidSensorBridge(context: Context) {
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            val ts = (event.timestamp / 1_000_000L).toInt()
+            val ts = System.currentTimeMillis() - (SystemClock.elapsedRealtimeNanos() - event.timestamp) / 1_000_000L
             when (event.sensor.type) {
                 Sensor.TYPE_GYROSCOPE -> {
                     val pkt = GyroPacket(ts, event.values[0], event.values[1], event.values[2])

@@ -6,7 +6,7 @@ Objectif : mesurer l'acquisition simultanée sans prétendre synchroniser les ho
 
 - OE gauche/droite : Pulse Oximeter en BLE, 50 Hz configurés.
 - One Ring : PPG BLE, 50 Hz *nominaux/fixes*. Le SDK reconstruit actuellement les timestamps à partir des arrivées et de son ordonnanceur de paquets ; le débit observé peut être différent.
-- Galaxy Watch5 Pro : groupe continu On, PPG et HR/IBI BLE On, les autres BLE Off pour un essai cardiaque. Avec le companion corrigé, les sorties BLE du PC activent/désactivent également les trackers Samsung correspondants. Les taux PPG (~25 Hz) et HR (~1 Hz) sont imposés par Samsung, non configurables arbitrairement.
+- Galaxy Watch5 Pro : aucun interrupteur de groupe visible. Dans Configure, choisir les cibles BLE 'Live stream' des capteurs PPG et HR/IBI et Apply Profiles ; l'acquisition continue démarre automatiquement au premier flux et s'arrête au dernier désactivé. Les fréquences natives Samsung PPG (25 Hz), HR/IBI (1 Hz) et ACC (25 Hz) sont fixes et seulement nominales. Pour la température et les capteurs Android, aucun taux garanti n'est affiché. La montre n'expose pas 'Record to SD card', qu'elle ne prend pas en charge : le Recorder Windows reste le moyen de sauvegarde.
 - Faros 360 : connecter explicitement Faros 360 (COM7) sur Devices avant Start Recording. ECG mode 7 nominal 250 Hz, index d'échantillon et compteur de trames conservés. Le Faros ne fournit actuellement aucun ACC décodé dans OpenWearables ; ses offsets ACC mode 7 n'ont pas été qualifiés.
 
 ## Enregistrement

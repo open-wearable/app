@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -38,6 +39,7 @@ class SensorRecorderProvider with ChangeNotifier {
   AudioInputController? _audioInput;
 
   bool _isRecording = false;
+  bool Function(Wearable, Sensor)? _shouldRecordSensor;
   bool _hasSensorsConnected = false;
   String? _currentDirectory;
   DateTime? _recordingStart;
@@ -128,11 +130,15 @@ class SensorRecorderProvider with ChangeNotifier {
     return _supportedAudioInput?.applySelectedSource() ?? false;
   }
 
-  Future<void> startRecording(String dirname) async {
+  Future<void> startRecording(
+    String dirname, {
+    bool Function(Wearable, Sensor)? shouldRecordSensor,
+  }) async {
     if (_isRecording) {
       return;
     }
     _isRecording = true;
+    _shouldRecordSensor = shouldRecordSensor;
     _currentDirectory = dirname;
     _recordingStart = DateTime.now();
 
@@ -141,6 +147,7 @@ class SensorRecorderProvider with ChangeNotifier {
         await _startRecorderForWearable(wearable, dirname);
       }
       if (!_isRecording) return;
+      await _writeRecordingMetadata(dirname);
       _notifyListenersIfActive();
     } catch (e, st) {
       _isRecording = false;
@@ -152,6 +159,7 @@ class SensorRecorderProvider with ChangeNotifier {
       }
       _recordingFilepathsBySensorIdentity.clear();
       _currentDirectory = null;
+      _shouldRecordSensor = null;
       _recordingStart = null;
       _isRecording = false;
       _notifyListenersIfActive();
@@ -168,6 +176,7 @@ class SensorRecorderProvider with ChangeNotifier {
   Future<void> stopRecording(bool turnOffMic) async {
     _isRecording = false;
     _recordingStart = null;
+    _shouldRecordSensor = null;
     _recordingFilepathsBySensorIdentity.clear();
     try {
       await _stopAllRecorderStreams();
@@ -221,8 +230,12 @@ class SensorRecorderProvider with ChangeNotifier {
                   columns: sensor.axisNames,
                   extraColumns: FarosEcgSensor.recordingColumns,
                   extraValues: FarosEcgSensor.recordingMetadata,
+                  includeRecorderReceiptTimestamp: true,
                 )
-              : Recorder(columns: sensor.axisNames);
+              : Recorder(
+                  columns: sensor.axisNames,
+                  includeRecorderReceiptTimestamp: true,
+                );
         }
       }
     }
@@ -322,6 +335,8 @@ class SensorRecorderProvider with ChangeNotifier {
     for (final entry in recorders.entries) {
       if (!_isRecording || !identical(_recorders[wearable], recorders)) return;
       final sensor = entry.key;
+      if (_shouldRecordSensor != null &&
+          !_shouldRecordSensor!(wearable, sensor)) continue;
       final recorder = entry.value;
 
       final sensorIdentity = _sensorRecordingIdentity(
@@ -358,6 +373,47 @@ class SensorRecorderProvider with ChangeNotifier {
         '${wearable.name} - ${sensor.sensorName} to ${file.path}',
       );
     }
+  }
+
+  /// Provenance metadata is explicit: host receipt is not hardware clock sync.
+  Future<void> _writeRecordingMetadata(String dirname) async {
+    final devices = _recorders.keys.toList(growable: false);
+    final streams = <Map<String, Object?>>[];
+    for (final wearable in devices) {
+      for (final sensor in (_recorders[wearable] ?? {}).keys) {
+        if (_shouldRecordSensor != null &&
+            !_shouldRecordSensor!(wearable, sensor)) continue;
+        streams.add({
+          'device': wearable.name,
+          'sensor': sensor.sensorName,
+          'device_timestamp_exponent': sensor.timestampExponent,
+          'timestamp_origin': wearable is FarosWearable
+              ? 'nominal_sample_index; native COM receipt separately recorded'
+              : 'device-specific; unverified host epoch',
+        });
+      }
+    }
+    await File('$dirname/recording_metadata.json').writeAsString(
+      const JsonEncoder.withIndent('  ').convert({
+        'format_version': 1,
+        'recording_started_utc': _recordingStart?.toUtc().toIso8601String(),
+        'faros_connected_at_start': devices.any((w) => w is FarosWearable),
+        'host_columns': {
+          'recorder_received_unix_us':
+              'PC wall-clock callback observation; not device acquisition time',
+          'recorder_observed_monotonic_us':
+              'shared process-local monotonic clock; zero not Unix epoch',
+        },
+        'warnings': [
+          'Device streams are not automatically synchronized by the Recorder.',
+          'Ring timestamps are host-reconstructed by the paced scheduler.',
+          'Watch timestamp epoch/uint32 rollover are unqualified.',
+          'Faros ECG timestamps represent nominal sample indices at 250 Hz.',
+          'Absence of Faros means there is no ECG reference in this recording.',
+        ],
+        'streams': streams,
+      }),
+    );
   }
 
   /// Builds a stable per-device/per-sensor identity for the current session.

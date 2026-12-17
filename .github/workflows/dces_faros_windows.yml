@@ -27,7 +27,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: open-wearable/open_earable_flutter
-          ref: 92c49abcb70a22ec918a5eba422c25d395f28552
+          ref: 9acce64bbb15dd73bca90f84d7adce2813a333c9
           path: _dces_sdk
           persist-credentials: false
 
@@ -71,7 +71,11 @@ jobs:
 
       - name: Test app Faros and Recorder
         working-directory: open_wearable
-        run: flutter test test/models/faros_discovery_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart test/models/bluetooth_auto_connector_test.dart
+        run: flutter test test/models/faros_discovery_test.dart test/view_models/faros_sensor_data_provider_test.dart test/view_models/sensor_recorder_provider_test.dart test/models/sensor_capture_selection_test.dart test/models/bluetooth_auto_connector_test.dart
+
+      - name: Test offline DCES synchronization export audit
+        shell: pwsh
+        run: python -m unittest discover -s tools/tests -p "test_*.py" -v
 
       - name: Build Windows application
         working-directory: open_wearable

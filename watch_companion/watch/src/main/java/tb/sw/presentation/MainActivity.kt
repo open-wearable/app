@@ -145,7 +145,7 @@ private fun Dashboard(command: (String) -> Unit) {
             }
             if (d.enabled) {
                 if (page == "Home") {
-                    DebugText("Diagnostics 0.1.2")
+                    DebugText("Diagnostics 0.1.3")
                     DebugButton("Controls") { page = "Controls" }
                     DebugButton("Sensor readings") { page = "Readings" }
                     DebugButton("Capabilities") { page = "Capabilities" }

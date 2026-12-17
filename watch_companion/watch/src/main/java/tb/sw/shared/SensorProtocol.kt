@@ -18,8 +18,8 @@ import java.util.UUID
  *
  * Single primary service, many characteristics. Watch is the GATT
  * peripheral. All values little-endian. No SLIP, no CRC; ATT layer
- * handles integrity. Timestamps are SystemClock.elapsedRealtime() ms
- * truncated to Int (rolls over after ~24 days uptime — fine).
+ * handles integrity. DCES streamed sensor timestamps are Unix milliseconds (64-bit).
+ * Other legacy packets retain their original format.
  */
 object SensorProtocol {
 
@@ -96,35 +96,35 @@ object SensorProtocol {
 
     // -- Packet sizes (bytes) ----------------------------------------------
 
-    const val PPG_PACKET_SIZE      = 20    // ts + 4 ints (G/R/IR/aux)
-    const val HR_PACKET_SIZE       = 8     // ts + bpm + ibi
-    const val ACC_PACKET_SIZE      = 16    // ts + xyz floats
-    const val TEMP_PACKET_SIZE     = 12    // ts + skin + ambient (floats)
+    const val PPG_PACKET_SIZE      = 24    // ts + 4 ints (G/R/IR/aux)
+    const val HR_PACKET_SIZE       = 12     // ts + bpm + ibi
+    const val ACC_PACKET_SIZE      = 20    // ts + xyz floats
+    const val TEMP_PACKET_SIZE     = 16    // ts + skin + ambient (floats)
     const val EDA_PACKET_SIZE      = 12    // ts + conductance + status_int
     const val STATUS_PACKET_SIZE   = 16
-    const val ECG_PACKET_SIZE      = 28    // ts + ecg_mv + min/max + lead_off + seq + green
+    const val ECG_PACKET_SIZE      = 32    // ts + ecg_mv + min/max + lead_off + seq + green
     const val BIA_PACKET_SIZE      = 48
     const val MFBIA_PACKET_SIZE    = 44
     const val SPO2_PACKET_SIZE     = 16    // ts + status + spo2 + hr
     const val SWEAT_PACKET_SIZE    = 12
 
     // Standard Android sensors
-    const val GYRO_PACKET_SIZE     = 16    // ts + xyz floats (rad/s)
-    const val MAG_PACKET_SIZE      = 16    // ts + xyz floats (µT)
-    const val BARO_PACKET_SIZE     = 12    // ts + pressure_hpa + altitude_m
-    const val LIGHT_PACKET_SIZE    = 8     // ts + lux float
+    const val GYRO_PACKET_SIZE     = 20    // ts + xyz floats (rad/s)
+    const val MAG_PACKET_SIZE      = 20    // ts + xyz floats (µT)
+    const val BARO_PACKET_SIZE     = 16    // ts + pressure_hpa + altitude_m
+    const val LIGHT_PACKET_SIZE    = 12     // ts + lux float
     const val GPS_PACKET_SIZE      = 40    // ts + lat/lon (double) + alt/speed/bearing/acc + satellites + fixed
 
     // -- Packets: continuous streams ---------------------------------------
 
     /** Multi-channel PPG sample. ch0=GREEN, ch1=RED, ch2=IR, ch3=reserved/aux. */
     data class PpgPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val ch0: Int, val ch1: Int, val ch2: Int, val ch3: Int,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(PPG_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs)
+                .putLong(timestampMs)
                 .putInt(ch0).putInt(ch1).putInt(ch2).putInt(ch3)
                 .array()
 
@@ -132,25 +132,25 @@ object SensorProtocol {
             fun fromBytes(b: ByteArray): PpgPacket {
                 require(b.size >= PPG_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return PpgPacket(bb.int, bb.int, bb.int, bb.int, bb.int)
+                return PpgPacket(bb.long, bb.int, bb.int, bb.int, bb.int)
             }
         }
     }
 
     data class HrPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val bpm: Short,
         val ibiMs: Short,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(HR_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putShort(bpm).putShort(ibiMs).array()
+                .putLong(timestampMs).putShort(bpm).putShort(ibiMs).array()
 
         companion object {
             fun fromBytes(b: ByteArray): HrPacket {
                 require(b.size >= HR_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return HrPacket(bb.int, bb.short, bb.short)
+                return HrPacket(bb.long, bb.short, bb.short)
             }
         }
     }
@@ -161,37 +161,37 @@ object SensorProtocol {
      * over the wire this is m/s² in SI units.
      */
     data class AccPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val x: Float, val y: Float, val z: Float,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(ACC_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putFloat(x).putFloat(y).putFloat(z).array()
+                .putLong(timestampMs).putFloat(x).putFloat(y).putFloat(z).array()
 
         companion object {
             fun fromBytes(b: ByteArray): AccPacket {
                 require(b.size >= ACC_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return AccPacket(bb.int, bb.float, bb.float, bb.float)
+                return AccPacket(bb.long, bb.float, bb.float, bb.float)
             }
         }
     }
 
     /** Skin (object) and ambient temperatures, both in °C. */
     data class TempPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val skinC: Float,
         val ambientC: Float,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(TEMP_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putFloat(skinC).putFloat(ambientC).array()
+                .putLong(timestampMs).putFloat(skinC).putFloat(ambientC).array()
 
         companion object {
             fun fromBytes(b: ByteArray): TempPacket {
                 require(b.size >= TEMP_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return TempPacket(bb.int, bb.float, bb.float)
+                return TempPacket(bb.long, bb.float, bb.float)
             }
         }
     }
@@ -225,7 +225,7 @@ object SensorProtocol {
      * the ~30 s measurement, plus auxiliary fields.
      */
     data class EcgPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val ecgMv: Float,            // raw ECG in mV
         val minThresholdMv: Float,
         val maxThresholdMv: Float,
@@ -235,7 +235,7 @@ object SensorProtocol {
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(ECG_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs)
+                .putLong(timestampMs)
                 .putFloat(ecgMv)
                 .putFloat(minThresholdMv).putFloat(maxThresholdMv)
                 .putInt(leadOff).putInt(sequence).putInt(ppgGreenSync)
@@ -245,7 +245,7 @@ object SensorProtocol {
             fun fromBytes(b: ByteArray): EcgPacket {
                 require(b.size >= ECG_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return EcgPacket(bb.int, bb.float, bb.float, bb.float,
+                return EcgPacket(bb.long, bb.float, bb.float, bb.float,
                     bb.int, bb.int, bb.int)
             }
         }
@@ -375,36 +375,36 @@ object SensorProtocol {
 
     /** Gyroscope angular rate, rad/s on each axis. */
     data class GyroPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val x: Float, val y: Float, val z: Float,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(GYRO_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putFloat(x).putFloat(y).putFloat(z).array()
+                .putLong(timestampMs).putFloat(x).putFloat(y).putFloat(z).array()
 
         companion object {
             fun fromBytes(b: ByteArray): GyroPacket {
                 require(b.size >= GYRO_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return GyroPacket(bb.int, bb.float, bb.float, bb.float)
+                return GyroPacket(bb.long, bb.float, bb.float, bb.float)
             }
         }
     }
 
     /** Geomagnetic field strength, µT on each axis. */
     data class MagnetometerPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val x: Float, val y: Float, val z: Float,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(MAG_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putFloat(x).putFloat(y).putFloat(z).array()
+                .putLong(timestampMs).putFloat(x).putFloat(y).putFloat(z).array()
 
         companion object {
             fun fromBytes(b: ByteArray): MagnetometerPacket {
                 require(b.size >= MAG_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return MagnetometerPacket(bb.int, bb.float, bb.float, bb.float)
+                return MagnetometerPacket(bb.long, bb.float, bb.float, bb.float)
             }
         }
     }
@@ -415,37 +415,37 @@ object SensorProtocol {
      * the consumer should calibrate against a known reference pressure.
      */
     data class BarometerPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val pressureHpa: Float,
         val altitudeM: Float,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(BARO_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putFloat(pressureHpa).putFloat(altitudeM).array()
+                .putLong(timestampMs).putFloat(pressureHpa).putFloat(altitudeM).array()
 
         companion object {
             fun fromBytes(b: ByteArray): BarometerPacket {
                 require(b.size >= BARO_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return BarometerPacket(bb.int, bb.float, bb.float)
+                return BarometerPacket(bb.long, bb.float, bb.float)
             }
         }
     }
 
     /** Ambient light level in lux. */
     data class LightPacket(
-        val timestampMs: Int,
+        val timestampMs: Long,
         val lux: Float,
     ) {
         fun toBytes(): ByteArray =
             ByteBuffer.allocate(LIGHT_PACKET_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(timestampMs).putFloat(lux).array()
+                .putLong(timestampMs).putFloat(lux).array()
 
         companion object {
             fun fromBytes(b: ByteArray): LightPacket {
                 require(b.size >= LIGHT_PACKET_SIZE)
                 val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
-                return LightPacket(bb.int, bb.float)
+                return LightPacket(bb.long, bb.float)
             }
         }
     }

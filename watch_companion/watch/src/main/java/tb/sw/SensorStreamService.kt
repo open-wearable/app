@@ -82,7 +82,10 @@ class SensorStreamService : Service() {
     private val debugEnabled get() = WatchDiagnostics.state.value.enabled
 
     private fun showOptions(message: String = "") {
-        WatchDiagnostics.options(selectedMask, ppgMode, localActive, bleActive, routingMask, message)
+        WatchDiagnostics.options(
+            if (bleActive) routingMask and WatchDiagnostics.ALL else selectedMask,
+            ppgMode, localActive, bleActive, routingMask, message,
+        )
     }
 
     private fun localStop() {
@@ -304,6 +307,7 @@ class SensorStreamService : Service() {
     // -- Command handling ---------------------------------------------------
 
     private fun handleCommand(cmd: Byte) {
+        val previousRoutingMask = routingMask
         when (val value = cmd.toInt() and 0xff) {
             0x01 -> bleStart()
             0x02 -> bleStop()
@@ -324,6 +328,16 @@ class SensorStreamService : Service() {
             in 0x40..0x47 -> routingMask = routingMask and (1 shl (value - 0x40)).inv()
             else -> Log.d(TAG, "Unsupported research command $value")
         }
+        // The PC's BLE output settings also determine which Samsung
+        // physical trackers are active. Never leave disabled trackers running.
+        // Changes to the Android-only sensors (bits 4..7) need no restart.
+        if (bleActive &&
+            ((previousRoutingMask xor routingMask) and WatchDiagnostics.ALL) != 0) {
+            bridge.release(OWNER_BLE)
+            bridge.select(routingMask and WatchDiagnostics.ALL, "RGB")
+            bridge.acquire(OWNER_BLE)
+            Log.i(TAG, "PC changed active Samsung trackers: mask=${routingMask and WatchDiagnostics.ALL}")
+        }
         showOptions()
         pushStatus()
     }
@@ -332,7 +346,9 @@ class SensorStreamService : Service() {
         if (bleActive) return
         localStop()
         cancelEcg()
-        bridge.select(selectedMask, "RGB") // PC protocol always requires three PPG channels.
+        // A PC route set to Off really stops that physical tracker.
+        // Sampling rates remain fixed by Samsung; no arbitrary Hz control.
+        bridge.select(routingMask and WatchDiagnostics.ALL, "RGB")
         ppgMode = "RGB"
         sessionId++
         bleActive = true
